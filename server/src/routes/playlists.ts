@@ -9,8 +9,6 @@ import { env } from "../lib/env.js";
 import {
   parseM3u,
   parseText,
-  fetchSpotifyPlaylist,
-  spotifyConfigured,
   matchEntries,
   entryLabel,
   ImportError,
@@ -162,32 +160,23 @@ router.get("/:id", async (req, res) => {
 
 const importSchema = z.object({
   name: z.string().trim().min(1).max(120),
-  source: z.enum(["m3u", "text", "spotify"]),
+  source: z.enum(["m3u", "text"]),
   content: z.string().max(5_000_000).optional(),
-  url: z.string().max(500).optional(),
 });
 
-/** POST /api/playlists/import { name, source: "m3u"|"text"|"spotify", content?, url? }
+/** POST /api/playlists/import { name, source: "m3u"|"text", content }
  *  -> { playlistId, matched, total, unmatched }. Creates a playlist from an M3U
- *  file, an "Artist - Title" list, or a public Spotify playlist, fuzzy-matched
+ *  file or an "Artist - Title" list, fuzzy-matched
  *  against the library. */
 router.post("/import", async (req, res) => {
   const parsed = importSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid input" });
-  const { name, source, content, url } = parsed.data;
+  const { name, source, content } = parsed.data;
 
   let entries: ImportEntry[];
   try {
-    if (source === "spotify") {
-      if (!spotifyConfigured()) {
-        return res.status(400).json({ error: "Spotify import isn't configured on this server" });
-      }
-      if (!url) return res.status(400).json({ error: "A Spotify playlist link is required" });
-      entries = await fetchSpotifyPlaylist(url);
-    } else {
-      if (!content?.trim()) return res.status(400).json({ error: "Nothing to import" });
-      entries = source === "m3u" ? parseM3u(content) : parseText(content);
-    }
+    if (!content?.trim()) return res.status(400).json({ error: "Nothing to import" });
+    entries = source === "m3u" ? parseM3u(content) : parseText(content);
   } catch (e) {
     if (e instanceof ImportError) return res.status(400).json({ error: e.message });
     throw e;

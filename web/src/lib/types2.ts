@@ -78,10 +78,10 @@ export interface InviteCheck {
 /** GET /api/scrobbling (and every scrobbling mutation). */
 export interface ScrobblingStatus {
   /** `url` is set when the user scrobbles to their own compatible server. */
-  listenbrainz: { connected: boolean; username: string | null; url?: string | null };
+  listenbrainz: { connected: boolean; username: string | null; url?: string | null; problem?: string | null };
 }
 
-export type ImportSource = "m3u" | "text" | "spotify";
+export type ImportSource = "m3u" | "text";
 
 /** POST /api/playlists/import */
 export interface ImportResult {

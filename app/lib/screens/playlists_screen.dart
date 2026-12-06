@@ -155,7 +155,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     }
   }
 
-  /// "+" menu: create an empty playlist or import one (M3U / list / Spotify).
+  /// "+" menu: create an empty playlist or import one (M3U / list).
   Future<void> _addMenu() async {
     final choice = await showModalBottomSheet<String>(
       context: context,
@@ -170,7 +170,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
           ListTile(
             leading: const Icon(Icons.playlist_add, size: 20),
             title: const Text('Import playlist'),
-            subtitle: const Text('From an M3U file, a pasted list or a Spotify link'),
+            subtitle: const Text('From an M3U file or a pasted list'),
             onTap: () => Navigator.pop(ctx, 'import'),
           ),
         ]),

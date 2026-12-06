@@ -45,4 +45,3 @@ at any time.
 - Google Translate (lyric translations, unofficial public endpoint)
 - AcoustID (audio fingerprinting, optional, needs your own API key)
 - ListenBrainz or a compatible server the user chooses (scrobbling, optional, per-user)
-- Spotify Web API (playlist import, optional, needs your own app credentials)

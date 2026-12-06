@@ -21,10 +21,6 @@ export const env = {
   // Unset = disabled; when set, audio fingerprints + durations are sent to
   // AcoustID (and MusicBrainz metadata comes back) to fill/fix track tags.
   acoustIdKey: process.env.ACOUSTID_API_KEY ?? "",
-  // Optional Spotify playlist import (client-credentials app from
-  // https://developer.spotify.com/dashboard). Unset = Spotify import disabled.
-  spotifyClientId: process.env.SPOTIFY_CLIENT_ID ?? "",
-  spotifyClientSecret: process.env.SPOTIFY_CLIENT_SECRET ?? "",
 };
 
 export const isProduction = process.env.NODE_ENV === "production";

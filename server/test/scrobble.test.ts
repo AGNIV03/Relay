@@ -1,10 +1,11 @@
 import "./helpers/env.js";
-import { test } from "node:test";
+import { describe, it, test } from "node:test";
 import assert from "node:assert/strict";
 import {
   LB_DEFAULT_API,
   listenPayload,
   normaliseListenBrainzUrl,
+  submitProblem,
   UnsafeUrlError,
 } from "../src/services/scrobble.js";
 
@@ -67,4 +68,21 @@ test("listenPayload: optional fields are omitted when unknown", () => {
   const md = p.payload[0].track_metadata;
   assert.equal("release_name" in md, false);
   assert.deepEqual(md.additional_info, { media_player: "Relay", submission_client: "Relay" });
+});
+
+describe("submitProblem", () => {
+  it("explains an unverified email address", () => {
+    const msg = submitProblem({
+      code: 401,
+      error: "The listens were rejected because your MetaBrainz account does not have a verified email address.",
+    });
+    assert.match(msg, /email address is not verified/);
+    assert.match(msg, /metabrainz\.org\/profile/);
+  });
+
+  it("never passes the upstream text through", () => {
+    const msg = submitProblem({ error: "<script>alert(1)</script> visit evil.example" });
+    assert.doesNotMatch(msg, /script|evil/);
+    assert.match(submitProblem(null), /refusing your listens/);
+  });
 });

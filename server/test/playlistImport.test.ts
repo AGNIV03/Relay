@@ -6,7 +6,6 @@ import {
   parseM3u,
   parseText,
   normTitle,
-  spotifyPlaylistId,
   entryLabel,
   matchEntries,
   MAX_IMPORT_ENTRIES,
@@ -106,22 +105,6 @@ describe("parseText", () => {
   it(`caps at ${MAX_IMPORT_ENTRIES} entries`, () => {
     const big = Array.from({ length: MAX_IMPORT_ENTRIES + 1 }, (_, i) => `A - S${i}`).join("\n");
     assert.equal(parseText(big).length, MAX_IMPORT_ENTRIES);
-  });
-});
-
-describe("spotifyPlaylistId", () => {
-  it("extracts the id from URLs and URIs", () => {
-    const id = "37i9dQZF1DXcBWIGoYBM5M";
-    assert.equal(spotifyPlaylistId(`https://open.spotify.com/playlist/${id}`), id);
-    assert.equal(spotifyPlaylistId(`https://open.spotify.com/playlist/${id}?si=abc123`), id);
-    assert.equal(spotifyPlaylistId(`https://open.spotify.com/intl-de/playlist/${id}`), id);
-    assert.equal(spotifyPlaylistId(`  spotify:playlist:${id} `), id);
-  });
-
-  it("returns null for non-playlist links", () => {
-    assert.equal(spotifyPlaylistId("https://open.spotify.com/album/37i9dQZF1DXcBWIGoYBM5M"), null);
-    assert.equal(spotifyPlaylistId("https://example.com/playlist/37i9dQZF1DXcBWIGoYBM5M"), null);
-    assert.equal(spotifyPlaylistId("not a url"), null);
   });
 });
 

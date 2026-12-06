@@ -110,7 +110,7 @@ export default function PlaylistsPage() {
         <button
           type="button"
           onClick={() => setImporting(true)}
-          title="Import from an M3U file, a song list or Spotify"
+          title="Import from an M3U file or a song list"
           className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-4 py-2 text-sm font-medium hover:bg-[var(--panel-2)]"
         >
           <FileUp size={15} /> Import

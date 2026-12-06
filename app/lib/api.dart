@@ -814,15 +814,14 @@ class Api {
     return (j is Map ? j['removed'] as int? : null) ?? trackIds.length;
   }
 
-  /// Build a playlist from an M3U file, pasted "Artist - Title" lines, or a
-  /// Spotify playlist URL. [source] is 'm3u' | 'text' | 'spotify'.
+  /// Build a playlist from an M3U file or pasted "Artist - Title" lines.
+  /// [source] is 'm3u' | 'text'.
   Future<ImportResult> importPlaylist(
-      {required String name, required String source, String? content, String? url}) async {
+      {required String name, required String source, required String content}) async {
     final j = await _send('POST', '/api/playlists/import', body: {
       'name': name,
       'source': source,
-      'content': ?content,
-      'url': ?url,
+      'content': content,
     });
     notifyPlaylistsChanged();
     return ImportResult.fromJson((j as Map).cast<String, dynamic>());

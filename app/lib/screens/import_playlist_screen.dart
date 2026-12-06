@@ -8,10 +8,10 @@ import '../feature_models.dart';
 import '../theme.dart';
 import 'playlist_detail_screen.dart';
 
-enum _Source { m3u, text, spotify }
+enum _Source { m3u, text }
 
-/// Build a playlist from an M3U file, a pasted "Artist - Title" list, or a
-/// Spotify playlist link. The server matches each entry against the library and
+/// Build a playlist from an M3U file or a pasted "Artist - Title" list.
+/// The server matches each entry against the library and
 /// reports what it couldn't find.
 class ImportPlaylistScreen extends StatefulWidget {
   const ImportPlaylistScreen({super.key});
@@ -23,7 +23,6 @@ class _ImportPlaylistScreenState extends State<ImportPlaylistScreen> {
   _Source _source = _Source.m3u;
   final _name = TextEditingController();
   final _text = TextEditingController();
-  final _url = TextEditingController();
   String? _m3uName; // picked file name
   String? _m3uContent;
   bool _busy = false;
@@ -34,7 +33,6 @@ class _ImportPlaylistScreenState extends State<ImportPlaylistScreen> {
   void dispose() {
     _name.dispose();
     _text.dispose();
-    _url.dispose();
     super.dispose();
   }
 
@@ -62,8 +60,7 @@ class _ImportPlaylistScreenState extends State<ImportPlaylistScreen> {
 
   Future<void> _import() async {
     final name = _name.text.trim();
-    String? content;
-    String? url;
+    final String? content;
     switch (_source) {
       case _Source.m3u:
         content = _m3uContent;
@@ -75,13 +72,8 @@ class _ImportPlaylistScreenState extends State<ImportPlaylistScreen> {
         if (content.trim().isEmpty) {
           return setState(() => _error = 'Paste at least one "Artist - Title" line');
         }
-      case _Source.spotify:
-        url = _url.text.trim();
-        if (!url.contains('spotify.com/playlist/') && !url.startsWith('spotify:playlist:')) {
-          return setState(() => _error = 'Paste a Spotify playlist link (open.spotify.com/playlist/…)');
-        }
     }
-    if (name.isEmpty && _source != _Source.spotify) {
+    if (name.isEmpty) {
       return setState(() => _error = 'Give the playlist a name');
     }
     setState(() {
@@ -90,10 +82,9 @@ class _ImportPlaylistScreenState extends State<ImportPlaylistScreen> {
     });
     try {
       final r = await context.read<Api>().importPlaylist(
-            name: name.isEmpty ? 'Imported playlist' : name,
+            name: name,
             source: _source.name,
             content: content,
-            url: url,
           );
       if (mounted) setState(() => _result = r);
     } catch (e) {
@@ -118,7 +109,6 @@ class _ImportPlaylistScreenState extends State<ImportPlaylistScreen> {
           segments: const [
             ButtonSegment(value: _Source.m3u, label: Text('M3U file'), icon: Icon(Icons.description_outlined)),
             ButtonSegment(value: _Source.text, label: Text('Paste list'), icon: Icon(Icons.notes)),
-            ButtonSegment(value: _Source.spotify, label: Text('Spotify'), icon: Icon(Icons.link)),
           ],
           selected: {_source},
           showSelectedIcon: false,
@@ -130,10 +120,7 @@ class _ImportPlaylistScreenState extends State<ImportPlaylistScreen> {
         const SizedBox(height: 20),
         TextField(
           controller: _name,
-          decoration: InputDecoration(
-            labelText: 'Playlist name',
-            hintText: _source == _Source.spotify ? 'Optional' : null,
-          ),
+          decoration: const InputDecoration(labelText: 'Playlist name'),
         ),
         const SizedBox(height: 16),
         switch (_source) {
@@ -162,22 +149,6 @@ class _ImportPlaylistScreenState extends State<ImportPlaylistScreen> {
               const SizedBox(height: 8),
               const Text('One song per line, as "Artist - Title" or just "Title".',
                   style: TextStyle(color: kMuted, fontSize: 12)),
-            ]),
-          _Source.spotify => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              TextField(
-                controller: _url,
-                keyboardType: TextInputType.url,
-                decoration: const InputDecoration(
-                  labelText: 'Spotify playlist link',
-                  hintText: 'https://open.spotify.com/playlist/…',
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'The playlist must be public. Songs are matched against your library; '
-                'nothing is downloaded from Spotify.',
-                style: TextStyle(color: kMuted, fontSize: 12),
-              ),
             ]),
         },
         if (_error != null)

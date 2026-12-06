@@ -7,5 +7,3 @@
 process.env.JWT_SECRET = "test-only-jwt-secret-0123456789abcdef0123456789abcdef";
 process.env.DATABASE_URL = "postgresql://test:test@127.0.0.1:1/relay_test";
 process.env.NODE_ENV = "test";
-process.env.SPOTIFY_CLIENT_ID = "";
-process.env.SPOTIFY_CLIENT_SECRET = "";

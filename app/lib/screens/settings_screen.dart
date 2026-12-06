@@ -335,6 +335,18 @@ class _ScrobblingCardState extends State<_ScrobblingCard> {
                 child: const Text('Connect'),
               ),
       ),
+      if (s.listenBrainzConnected && s.listenBrainzProblem != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Icon(Icons.warning_amber_rounded, size: 18, color: Color(0xFFFBBF24)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(s.listenBrainzProblem!,
+                  style: const TextStyle(fontSize: 13, color: Color(0xFFFDE68A))),
+            ),
+          ]),
+        ),
     ]);
   }
 }

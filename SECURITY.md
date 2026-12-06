@@ -27,7 +27,7 @@ tokens, the admin API, Chorus and file uploads.
 
 Out of scope: problems that need an already-compromised server or admin account,
 denial of service through sheer request volume, and issues in third-party
-services Relay talks to (lyrics, translation, scrobbling, Spotify).
+services Relay talks to (lyrics, translation, scrobbling).
 
 Deployment hardening (keeping ports on loopback, the reverse proxy, CORS and
 rate limits) is described in the README under "Security posture".

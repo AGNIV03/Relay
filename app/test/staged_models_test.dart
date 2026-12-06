@@ -94,6 +94,11 @@ void main() {
         'listenbrainz': {'connected': true, 'username': null, 'url': null},
       });
       expect(s.listenBrainzUrl, isNull);
+      expect(s.listenBrainzProblem, isNull);
+      final refused = ScrobblingStatus.fromJson({
+        'listenbrainz': {'connected': true, 'username': 'ann', 'problem': 'Email not verified'},
+      });
+      expect(refused.listenBrainzProblem, 'Email not verified');
       expect(const ScrobblingStatus().listenBrainzConnected, isFalse);
     });
   });

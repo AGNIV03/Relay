@@ -78,7 +78,7 @@ export const playlistApi = {
     api.post<{ removed: number }>(`/api/playlists/${enc(id)}/tracks/remove`, { trackIds }),
   addMany: (id: string, trackIds: string[]) =>
     api.post<{ added: number }>(`/api/playlists/${enc(id)}/tracks/bulk`, { trackIds }),
-  import: (body: { name: string; source: ImportSource; content?: string; url?: string }) =>
+  import: (body: { name: string; source: ImportSource; content: string }) =>
     api.post<ImportResult>("/api/playlists/import", body),
 };
 

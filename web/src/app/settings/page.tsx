@@ -200,6 +200,11 @@ function ScrobblingSection() {
               </span>
             )}
           </div>
+          {lb.connected && lb.problem && (
+            <p role="alert" className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              {lb.problem}
+            </p>
+          )}
           {lb.connected ? (
             <button onClick={disconnect} disabled={busy} className={secondary}>
               Disconnect

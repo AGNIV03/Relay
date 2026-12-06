@@ -59,10 +59,14 @@ class ScrobblingStatus {
   /// The custom ListenBrainz-compatible server in use; null = listenbrainz.org.
   final String? listenBrainzUrl;
 
+  /// Why the server is refusing this account's listens (unverified email ...).
+  final String? listenBrainzProblem;
+
   const ScrobblingStatus({
     this.listenBrainzConnected = false,
     this.listenBrainzUser,
     this.listenBrainzUrl,
+    this.listenBrainzProblem,
   });
 
   factory ScrobblingStatus.fromJson(Map<String, dynamic> j) {
@@ -72,6 +76,7 @@ class ScrobblingStatus {
       listenBrainzConnected: lb['connected'] == true,
       listenBrainzUser: lb['username'] as String?,
       listenBrainzUrl: url is String && url.isNotEmpty ? url : null,
+      listenBrainzProblem: lb['problem'] is String ? lb['problem'] as String : null,
     );
   }
 }

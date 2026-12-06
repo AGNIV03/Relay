@@ -1,8 +1,7 @@
-// Playlist import: parse an M3U file / plain text list / public Spotify playlist
+// Playlist import: parse an M3U file or a plain text list
 // into (artist, title) entries and fuzzy-match them against the library.
 import path from "node:path";
 import { prisma } from "../lib/prisma.js";
-import { env } from "../lib/env.js";
 
 export interface ImportEntry {
   artist: string | null;
@@ -87,90 +86,6 @@ export function parseText(content: string): ImportEntry[] {
     if (!line || line.startsWith("#")) continue;
     out.push(splitArtistTitle(line));
     if (out.length >= MAX_IMPORT_ENTRIES) break;
-  }
-  return out;
-}
-
-// ---- Spotify (client-credentials) --------------------------------------------
-
-export function spotifyConfigured(): boolean {
-  return !!(env.spotifyClientId && env.spotifyClientSecret);
-}
-
-let spotifyToken: { value: string; expiresAt: number } | null = null;
-
-async function spotifyAccessToken(): Promise<string> {
-  if (spotifyToken && spotifyToken.expiresAt - 60_000 > Date.now()) return spotifyToken.value;
-  const basic = Buffer.from(`${env.spotifyClientId}:${env.spotifyClientSecret}`).toString("base64");
-  const res = await fetch("https://accounts.spotify.com/api/token", {
-    method: "POST",
-    headers: {
-      Authorization: `Basic ${basic}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: new URLSearchParams({ grant_type: "client_credentials" }),
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) {
-    console.warn(`[import] Spotify token request failed: HTTP ${res.status}`);
-    throw new ImportError("Couldn't connect to Spotify. Please try again later.");
-  }
-  const j = (await res.json()) as { access_token?: string; expires_in?: number };
-  if (!j.access_token) throw new ImportError("Couldn't connect to Spotify. Please try again later.");
-  spotifyToken = { value: j.access_token, expiresAt: Date.now() + (j.expires_in ?? 3600) * 1000 };
-  return j.access_token;
-}
-
-/** Playlist id from an open.spotify.com URL or a spotify:playlist: URI. */
-export function spotifyPlaylistId(url: string): string | null {
-  const m = /(?:open\.spotify\.com\/(?:[a-z-]+\/)?playlist\/|spotify:playlist:)([A-Za-z0-9]{10,40})/i.exec(
-    url.trim(),
-  );
-  return m ? m[1] : null;
-}
-
-type SpotifyPage = {
-  next?: string | null;
-  items?: Array<{ track?: { name?: string; artists?: Array<{ name?: string }> } | null }>;
-};
-
-/** All (artist, title) entries of a public Spotify playlist. */
-export async function fetchSpotifyPlaylist(url: string): Promise<ImportEntry[]> {
-  const id = spotifyPlaylistId(url);
-  if (!id) throw new ImportError("That doesn't look like a Spotify playlist link");
-  const token = await spotifyAccessToken();
-  const out: ImportEntry[] = [];
-  let next: string | null =
-    `https://api.spotify.com/v1/playlists/${id}/tracks?limit=100` +
-    `&fields=${encodeURIComponent("next,items(track(name,artists(name)))")}`;
-  for (let page = 0; next && page < MAX_IMPORT_ENTRIES / 100; page++) {
-    // Only follow pagination links back to the Spotify API.
-    if (!next.startsWith("https://api.spotify.com/")) break;
-    let res: Response;
-    try {
-      res = await fetch(next, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(15_000),
-      });
-    } catch {
-      throw new ImportError("Couldn't reach Spotify. Please try again later.");
-    }
-    if (res.status === 401 || res.status === 403 || res.status === 404) {
-      throw new ImportError("Couldn't read that Spotify playlist. Make sure it's public.");
-    }
-    if (!res.ok) {
-      console.warn(`[import] Spotify playlist fetch failed: HTTP ${res.status}`);
-      throw new ImportError("Couldn't read that Spotify playlist. Please try again later.");
-    }
-    const j = (await res.json()) as SpotifyPage;
-    for (const it of j.items ?? []) {
-      const name = it.track?.name?.trim();
-      if (!name) continue; // removed track / podcast episode
-      const artist = (it.track?.artists ?? []).map((a) => a.name?.trim()).filter(Boolean)[0] ?? null;
-      out.push({ artist, title: name });
-      if (out.length >= MAX_IMPORT_ENTRIES) return out;
-    }
-    next = j.next ?? null;
   }
   return out;
 }

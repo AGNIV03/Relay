@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import Link from "next/link";
-import { X, FileUp, ClipboardList, Link2, CheckCircle2 } from "lucide-react";
+import { X, FileUp, ClipboardList, CheckCircle2 } from "lucide-react";
 import { playlistApi } from "@/lib/api2";
 import { DialogShell } from "./DialogShell";
 import type { ImportResult, ImportSource } from "@/lib/types2";
@@ -10,11 +10,10 @@ import type { ImportResult, ImportSource } from "@/lib/types2";
 const SOURCES: { key: ImportSource; label: string; Icon: typeof FileUp }[] = [
   { key: "m3u", label: "M3U file", Icon: FileUp },
   { key: "text", label: "Paste list", Icon: ClipboardList },
-  { key: "spotify", label: "Spotify link", Icon: Link2 },
 ];
 
-/** Import a playlist from an M3U file, a pasted "Artist - Title" list, or a
- *  Spotify playlist URL. The server fuzzy-matches each line against the library. */
+/** Import a playlist from an M3U file or a pasted "Artist - Title" list.
+ *  The server fuzzy-matches each line against the library. */
 export function ImportPlaylistDialog({
   onClose,
   onImported,
@@ -27,7 +26,6 @@ export function ImportPlaylistDialog({
   const [fileText, setFileText] = useState<string | null>(null);
   const [fileName, setFileName] = useState("");
   const [text, setText] = useState("");
-  const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<ImportResult | null>(null);
@@ -51,16 +49,13 @@ export function ImportPlaylistDialog({
     setError("");
     const n = name.trim();
     if (!n) return setError("Give the playlist a name");
-    let body: { name: string; source: ImportSource; content?: string; url?: string };
+    let body: { name: string; source: ImportSource; content: string };
     if (source === "m3u") {
       if (!fileText) return setError("Choose an .m3u file");
       body = { name: n, source, content: fileText };
-    } else if (source === "text") {
+    } else {
       if (!text.trim()) return setError("Paste at least one song");
       body = { name: n, source, content: text };
-    } else {
-      if (!/open\.spotify\.com\/playlist\//i.test(url)) return setError("Paste an open.spotify.com playlist link");
-      body = { name: n, source, url: url.trim() };
     }
     setBusy(true);
     try {
@@ -191,19 +186,6 @@ export function ImportPlaylistDialog({
               </div>
             )}
 
-            {source === "spotify" && (
-              <div className="mb-4">
-                <input
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  placeholder="https://open.spotify.com/playlist/…"
-                  className={fieldCls}
-                />
-                <p className="mt-1 text-xs text-[var(--muted)]">
-                  The playlist must be public. Songs are matched against this library.
-                </p>
-              </div>
-            )}
 
             <label className="mb-1 block text-sm text-[var(--muted)]">Playlist name</label>
             <input value={name} onChange={(e) => setName(e.target.value)} className={`${fieldCls} mb-4`} />

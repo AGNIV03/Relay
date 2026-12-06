@@ -5,8 +5,10 @@ import { requireAuth } from "../middleware/auth.js";
 import {
   LB_DEFAULT_API,
   listenBrainzName,
+  listenBrainzProblem,
   normaliseListenBrainzUrl,
   rememberListenBrainzName,
+  clearListenBrainzProblem,
   validateListenBrainzToken,
   ScrobbleServiceError,
   UnsafeUrlError,
@@ -30,6 +32,8 @@ async function status(userId: string, isAdmin: boolean) {
       // null = listenbrainz.org; otherwise the user's own compatible server.
       url: lb ? url : null,
       defaultUrl: LB_DEFAULT_API,
+      // Set while the server refuses this user's listens (unverified email ...).
+      problem: lb ? listenBrainzProblem(userId) : null,
     },
     // Last.fm support was removed (its API keys became paid in December 2026).
     // The stub keeps app builds that still read this field hiding the option.
@@ -37,7 +41,7 @@ async function status(userId: string, isAdmin: boolean) {
   };
 }
 
-/** GET /api/scrobbling -> { listenbrainz: {connected, username, url, defaultUrl} } */
+/** GET /api/scrobbling -> { listenbrainz: {connected, username, url, defaultUrl, problem} } */
 router.get("/", async (req, res) => {
   res.json(await status(req.user!.id, req.user!.role === "ADMIN"));
 });
@@ -72,6 +76,7 @@ router.post("/listenbrainz", async (req, res) => {
     data: { listenBrainzToken: parsed.data.token, listenBrainzUrl: url },
   });
   rememberListenBrainzName(req.user!.id, check.username);
+  clearListenBrainzProblem(req.user!.id);
   res.json(await status(req.user!.id, isAdmin));
 });
 
@@ -82,6 +87,7 @@ router.delete("/listenbrainz", async (req, res) => {
     data: { listenBrainzToken: null, listenBrainzUrl: null },
   });
   rememberListenBrainzName(req.user!.id, null, false);
+  clearListenBrainzProblem(req.user!.id);
   res.json(await status(req.user!.id, req.user!.role === "ADMIN"));
 });
 

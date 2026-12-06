@@ -49,8 +49,6 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       # Optional integrations (empty = feature off). See .env.example.
       ACOUSTID_API_KEY: ${ACOUSTID_API_KEY:-}
-      SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
-      SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
     volumes:
       - ${MUSIC_DIR}:/music # your audio library (writable — in-app uploads land here)
       - appdata:/data # extracted cover art, etc.

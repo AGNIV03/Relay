@@ -124,6 +124,29 @@ export async function listenBrainzName(
   }
 }
 
+// Why the server is refusing a connected user's listens, for the status
+// endpoint (in memory: it is found again on the next play after a restart).
+const lbProblems = new Map<string, string>();
+
+/** The reason a connected user's listens are being refused, or null. */
+export function listenBrainzProblem(userId: string): string | null {
+  return lbProblems.get(userId) ?? null;
+}
+
+export function clearListenBrainzProblem(userId: string): void {
+  lbProblems.delete(userId);
+}
+
+/** A message for the user from a refused submit-listens response. The upstream
+ *  text comes from a server the user chose, so it is never passed through. */
+export function submitProblem(body: unknown): string {
+  const text = String((body as { error?: unknown } | null)?.error ?? "").toLowerCase();
+  if (text.includes("verified email") || text.includes("verify your email")) {
+    return "ListenBrainz is refusing your listens because the account's email address is not verified. Verify it at metabrainz.org/profile and your plays will start to arrive.";
+  }
+  return "The scrobbling server is refusing your listens. Check the account on that server.";
+}
+
 export interface TrackInfo {
   title: string;
   artist: string;
@@ -165,14 +188,24 @@ async function submitListenBrainz(
 ): Promise<void> {
   const res = await lbRequest(base, "submit-listens", token, allowPrivate, listenPayload(t, listenedAt));
   if (res.status === 401) {
-    // Token revoked on the server: disconnect so the UI shows it.
-    await prisma.user
-      .updateMany({ where: { id: userId, listenBrainzToken: token }, data: { listenBrainzToken: null } })
-      .catch(() => {});
-    rememberListenBrainzName(userId, null, false);
-    throw new Error("token rejected (disconnected)");
+    // A 401 here is not always a dead token: listenbrainz.org also answers 401
+    // when the account's email address is not verified. Ask the server whether
+    // the token itself is still good before disconnecting anyone.
+    const check = await validateListenBrainzToken(token, base, allowPrivate).catch(() => null);
+    if (check && !check.valid) {
+      // Token revoked on the server: disconnect so the UI shows it.
+      await prisma.user
+        .updateMany({ where: { id: userId, listenBrainzToken: token }, data: { listenBrainzToken: null } })
+        .catch(() => {});
+      rememberListenBrainzName(userId, null, false);
+      lbProblems.delete(userId);
+      throw new Error("token rejected (disconnected)");
+    }
+    lbProblems.set(userId, submitProblem(res.json));
+    throw new Error("listen refused (HTTP 401, token still valid)");
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  lbProblems.delete(userId);
 }
 
 // ---- Forwarding ----------------------------------------------------------------------

@@ -75,7 +75,7 @@ relay/
 - **Chromecast** from the Android, Windows and web apps (Default Media Receiver; no extra setup).
 - **Scrobbling** to ListenBrainz, per user, or to a self-hosted server that speaks the
   ListenBrainz API such as Koito or Maloja (see [Scrobbling](#scrobbling)).
-- **Playlist import** from M3U files, pasted lists or Spotify links; drag-to-reorder and
+- **Playlist import** from M3U files or pasted lists; drag-to-reorder and
   multi-select in playlists.
 - **Rewind**: a yearly listening recap with a shareable card.
 
@@ -99,7 +99,7 @@ position to "now" on arrival (covering download latency and track load time).
 services about the *music* (never about users): LRCLIB and Musixmatch for lyrics (artist, title,
 album, length), Google Translate for lyric translations (the lyric text), and, only if
 `ACOUSTID_API_KEY` is set, AcoustID/MusicBrainz for auto-tagging (an audio fingerprint + length).
-Scrobbling (ListenBrainz or a compatible server the user picks) and Spotify playlist import only run for users who turn them on.
+Scrobbling (ListenBrainz or a compatible server the user picks) only runs for users who turn it on.
 The Musixmatch and Google Translate endpoints are unofficial and can stop working at any time;
 lyrics then fall back to LRCLIB, and translations are skipped.
 
@@ -279,7 +279,7 @@ GET  /api/stream/album/:albumId/cover             album art
 GET/POST/PATCH/DELETE /api/playlists ...          (+ /collaborators, /tracks, /tracks/bulk, /cover)
 PATCH /api/playlists/:id/tracks/order             { trackIds }  full new order -> 204
 POST  /api/playlists/:id/tracks/remove            { trackIds } -> { removed }
-POST  /api/playlists/import                       { name, source: m3u|text|spotify, content?, url? }
+POST  /api/playlists/import                       { name, source: m3u|text, content }
                                                   -> { playlistId, matched, total, unmatched }
 POST/DELETE           /api/library/like ...        likes / Liked Songs
 
@@ -293,7 +293,7 @@ GET  /api/social/privacy | PATCH                   shareActivity / allowListenAl
 GET  /api/chorus | /chorus/poll?since=             collaborative session (long-poll)
 POST /api/chorus/{start,stop,leave,mode,join,approve,deny,remove,state,command}
 
-GET  /api/scrobbling                              -> { listenbrainz: {connected, username, url, defaultUrl} }
+GET  /api/scrobbling                              -> { listenbrainz: {connected, username, url, defaultUrl, problem} }
 POST /api/scrobbling/listenbrainz                 { token, url? }  url = API base of a compatible server (omit for
                                                   listenbrainz.org; a private address is accepted from admins only)
 DELETE /api/scrobbling/listenbrainz               disconnect
