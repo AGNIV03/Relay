@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../app_icons.dart';
 import 'package:provider/provider.dart';
 import '../api.dart';
@@ -11,6 +11,7 @@ import '../screens/artist_screen.dart';
 import '../theme.dart';
 import 'cover.dart';
 import 'like_button.dart';
+import 'track_selection.dart' show pickPlaylist;
 
 /// Shared "New playlist" name dialog. Returns the trimmed name, or null if
 /// cancelled/empty. Used by the add-to-playlist sheets (single + bulk select).
@@ -374,73 +375,22 @@ class TrackMenu extends StatelessWidget {
 
   Future<void> _addToPlaylist(BuildContext context, Track track) async {
     final api = context.read<Api>();
-    final playlists = await api.playlists();
-    if (!context.mounted) return;
-    await showModalBottomSheet(
-      context: context,
-      backgroundColor: kPanel,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text("Add to playlist", style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-            ListTile(
-              leading: const Icon(LucideIcons.plus, size: 18, color: kAccent),
-              title: const Text("New playlist…", style: TextStyle(color: kAccent)),
-              onTap: () async {
-                Navigator.pop(ctx); // close the sheet, then prompt
-                final name = await promptPlaylistName(context);
-                if (name == null || name.isEmpty) return;
-                String msg;
-                try {
-                  final id = await api.createPlaylist(name);
-                  await api.addToPlaylist(id, track.id);
-                  msg = 'Created "$name" & added';
-                } catch (_) {
-                  msg = "Couldn't create playlist";
-                }
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
-                  );
-                }
-              },
-            ),
-            if (playlists.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text("No other playlists yet", style: TextStyle(color: kMuted)),
-              ),
-            ...playlists.map((pl) => ListTile(
-                  leading: const Icon(LucideIcons.listMusic, size: 18),
-                  title: Text(pl.name),
-                  onTap: () async {
-                    String msg;
-                    try {
-                      await api.addToPlaylist(pl.id, track.id);
-                      msg = "Added to ${pl.name}";
-                    } on ApiException catch (e) {
-                      // Backend returns 409 "Track already in playlist".
-                      msg = e.message.toLowerCase().contains("already")
-                          ? "Song already in playlist"
-                          : e.message;
-                    } catch (_) {
-                      msg = "Couldn't add to playlist";
-                    }
-                    if (ctx.mounted) Navigator.pop(ctx); // always close the menu
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(msg), duration: const Duration(seconds: 1)),
-                      );
-                    }
-                  },
-                )),
-          ],
-        ),
-      ),
-    );
+    // The shared picker: scrolls with many playlists and survives a failed load.
+    final target = await pickPlaylist(context, title: 'Add to playlist');
+    if (target == null || !context.mounted) return;
+    String msg;
+    try {
+      await api.addToPlaylist(target.id, track.id);
+      msg = 'Added to ${target.name}';
+    } on ApiException catch (e) {
+      // Backend returns 409 "Track already in playlist".
+      msg = e.message.toLowerCase().contains('already') ? 'Song already in playlist' : e.message;
+    } catch (_) {
+      msg = "Couldn't add to playlist";
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 2)));
+    }
   }
 }

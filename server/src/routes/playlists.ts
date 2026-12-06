@@ -22,6 +22,7 @@ import {
   refreshAutoCollage,
   ImageRejectedError,
 } from "../services/playlistCover.js";
+import { removeCoverFile } from "../services/scanner.js";
 
 const router = Router();
 
@@ -240,10 +241,13 @@ router.patch("/:id", async (req, res) => {
 
 /** DELETE /api/playlists/:id — owner only */
 router.delete("/:id", async (req, res) => {
-  const result = await prisma.playlist.deleteMany({
+  const pl = await prisma.playlist.findFirst({
     where: { id: req.params.id, userId: req.user!.id },
+    select: { id: true, coverPath: true },
   });
-  if (result.count === 0) return res.status(404).json({ error: "Not found" });
+  if (!pl) return res.status(404).json({ error: "Not found" });
+  await prisma.playlist.deleteMany({ where: { id: pl.id } });
+  await removeCoverFile(pl.coverPath); // the collage or custom image
   res.status(204).end();
 });
 
@@ -319,7 +323,10 @@ router.post("/:id/tracks", async (req, res) => {
     });
     refreshAutoCollage(playlist.id, playlist.coverCustom); // keep the collage fresh
     res.status(201).json(item);
-  } catch {
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (code === "P2003") return res.status(404).json({ error: "Track not found" });
+    if (code !== "P2002") throw e;
     res.status(409).json({ error: "Track already in playlist" });
   }
 });
@@ -433,9 +440,10 @@ router.post("/:id/cover/regenerate", async (req, res) => {
     where: { id: req.params.id, userId: req.user!.id },
   });
   if (!pl) return res.status(404).json({ error: "Not found" });
-  await prisma.playlist.update({ where: { id: pl.id }, data: { coverCustom: false } });
+  // Only give up the custom image once a collage actually replaced it.
   const rel = await generatePlaylistCollage(pl.id).catch(() => null);
   if (!rel) return res.status(422).json({ error: "No track covers to make a collage from" });
+  await prisma.playlist.update({ where: { id: pl.id }, data: { coverCustom: false } });
   res.json({ ok: true });
 });
 

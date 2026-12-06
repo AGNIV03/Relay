@@ -2,8 +2,9 @@
 
 import { useEffect, useMemo, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { PlaylistView } from "@/components/PlaylistView";
+import { LoadError } from "@/components/LoadError";
 import { useAuth } from "@/context/AuthContext";
 import type { Playlist } from "@/lib/types";
 
@@ -13,8 +14,16 @@ export default function PlaylistPage() {
   const { user } = useAuth();
   const [playlist, setPlaylist] = useState<Playlist | null>(null);
 
+  const [failed, setFailed] = useState<"missing" | "error" | null>(null);
+
   const load = useCallback(() => {
-    api.get<Playlist>(`/api/playlists/${id}`).then(setPlaylist).catch(() => {});
+    setFailed(null);
+    api
+      .get<Playlist>(`/api/playlists/${id}`)
+      .then(setPlaylist)
+      .catch((e) =>
+        setFailed(e instanceof ApiError && (e.status === 404 || e.status === 403) ? "missing" : "error"),
+      );
   }, [id]);
   useEffect(load, [load]);
 
@@ -24,10 +33,14 @@ export default function PlaylistPage() {
     [playlist],
   );
 
+  if (!playlist && failed === "missing") {
+    return <div className="text-[var(--muted)]">This playlist doesn&apos;t exist or isn&apos;t shared with you.</div>;
+  }
+  if (!playlist && failed) return <LoadError what="this playlist" onRetry={load} />;
   if (!playlist) return <div className="text-[var(--muted)]">Loading…</div>;
 
   async function removeTrack(trackId: string) {
-    await api.del(`/api/playlists/${id}/tracks/${trackId}`);
+    await api.del(`/api/playlists/${id}/tracks/${trackId}`).catch(() => {});
     load();
   }
 

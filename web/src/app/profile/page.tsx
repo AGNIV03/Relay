@@ -15,6 +15,7 @@ import { api, tokens } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import type { Privacy } from "@/lib/types";
 import { RewindProfileEntry } from "@/components/rewind";
+import { DialogShell } from "@/components/DialogShell";
 
 export default function ProfilePage() {
   const { user, logout } = useAuth();
@@ -57,7 +58,7 @@ export default function ProfilePage() {
         "/api/auth/change-password",
         { currentPassword: current, newPassword: next },
       );
-      if (r?.accessToken) tokens.set(r.accessToken, r.refreshToken);
+      if (r?.accessToken) await tokens.set(r.accessToken, r.refreshToken);
       setMsg({ ok: true, text: "Password changed" });
       setCurrent("");
       setNext("");
@@ -167,14 +168,13 @@ export default function ProfilePage() {
       </div>
 
       {confirmAll && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => !allBusy && setConfirmAll(false)}
+        <DialogShell
+          onClose={() => setConfirmAll(false)}
+          canClose={!allBusy}
+          label="Sign out of all devices?"
+          className="w-full max-w-sm rounded-xl border border-[var(--border)] bg-[var(--panel)] p-5 shadow-2xl"
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-xl border border-[var(--border)] bg-[var(--panel)] p-5 shadow-2xl"
-          >
+          <>
             <h2 className="text-base font-semibold">Sign out of all devices?</h2>
             <p className="mt-2 text-sm text-[var(--muted)]">
               Every phone, computer and browser signed in to this account will be signed out,
@@ -197,8 +197,8 @@ export default function ProfilePage() {
                 {allBusy ? "Signing out…" : "Sign out everywhere"}
               </button>
             </div>
-          </div>
-        </div>
+          </>
+        </DialogShell>
       )}
     </div>
   );

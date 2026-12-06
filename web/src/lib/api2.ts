@@ -64,13 +64,10 @@ export const authApi = {
 // ---- Scrobbling accounts ----
 export const scrobblingApi = {
   status: () => api.get<ScrobblingStatus>("/api/scrobbling"),
-  connectListenBrainz: (token: string) =>
-    api.post<ScrobblingStatus>("/api/scrobbling/listenbrainz", { token }),
+  /** `url`: the API address of a ListenBrainz-compatible server; omit for listenbrainz.org. */
+  connectListenBrainz: (token: string, url?: string) =>
+    api.post<ScrobblingStatus>("/api/scrobbling/listenbrainz", url ? { token, url } : { token }),
   disconnectListenBrainz: () => api.del<ScrobblingStatus>("/api/scrobbling/listenbrainz"),
-  startLastfm: () => api.post<{ authUrl: string; token: string }>("/api/scrobbling/lastfm/start"),
-  completeLastfm: (token: string) =>
-    api.post<ScrobblingStatus>("/api/scrobbling/lastfm/complete", { token }),
-  disconnectLastfm: () => api.del<ScrobblingStatus>("/api/scrobbling/lastfm"),
 };
 
 // ---- Playlists ----

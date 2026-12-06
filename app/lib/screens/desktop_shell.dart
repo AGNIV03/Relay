@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:material_symbols_icons/symbols.dart';
@@ -13,6 +13,7 @@ import '../events.dart';
 import '../models.dart';
 import '../player.dart';
 import '../theme.dart';
+import '../widgets/app_lifecycle.dart';
 import '../widgets/cover.dart';
 import '../widgets/desktop_mini_mode.dart';
 import '../widgets/friends_panel.dart';
@@ -326,7 +327,9 @@ class _SidebarState extends State<_Sidebar> {
     playlistsChanged.addListener(_loadPlaylists); // refresh on create/delete/rename
     // Poll so playlists created on another device (phone) appear here within
     // seconds without a manual refresh, and vice-versa.
-    _sync = Timer.periodic(const Duration(seconds: 8), (_) => _loadPlaylists());
+    _sync = Timer.periodic(const Duration(seconds: 8), (_) {
+      if (appInForeground) _loadPlaylists();
+    });
   }
 
   @override

@@ -70,6 +70,8 @@ export function FriendsPanel({ onClose }: { onClose?: () => void }) {
 
 function FriendRow({ f, onOpen }: { f: Friend; onOpen: () => void }) {
   const p = usePlayer();
+  const [joining, setJoining] = useState(false);
+  const [joinFailed, setJoinFailed] = useState(false);
   const isHost = p.listenHostId === f.id;
   // Per-viewer relationship status takes priority over the now-playing line.
   const status = f.inChorusWithYou
@@ -122,12 +124,28 @@ function FriendRow({ f, onOpen }: { f: Friend; onOpen: () => void }) {
           status — joining/following ends our own auto-chorus. */}
       {f.chorusMode && p.chorus?.hostId !== f.id && !p.isChorusMember && (
         <button
+          disabled={joining}
           onClick={async () => {
-            const status = await p.joinChorus(f.id);
-            void status;
+            setJoining(true);
+            setJoinFailed(false);
+            try {
+              await p.joinChorus(f.id);
+            } catch {
+              setJoinFailed(true);
+            } finally {
+              setJoining(false);
+            }
           }}
-          title={f.chorusMode === "ask" ? "Ask to join Chorus" : "Join Chorus"}
-          className="shrink-0 rounded-full p-1.5 text-[var(--accent)] transition hover:brightness-125"
+          title={
+            joinFailed
+              ? "Couldn't join. Try again"
+              : f.chorusMode === "ask"
+                ? "Ask to join Chorus"
+                : "Join Chorus"
+          }
+          className={`shrink-0 rounded-full p-1.5 transition hover:brightness-125 disabled:opacity-50 ${
+            joinFailed ? "text-red-400" : "text-[var(--accent)]"
+          }`}
         >
           {f.chorusMode === "ask" ? <UserPlus size={16} /> : <Radio size={16} />}
         </button>
@@ -197,6 +215,8 @@ function Initial({ name }: { name: string }) {
 function ChorusSection() {
   const p = usePlayer();
   const c = p.chorus;
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   // Nothing in progress and nothing playing to host → hide entirely.
   if (!c && !p.current) return null;
@@ -208,7 +228,17 @@ function ChorusSection() {
 
   // The toggle next to "Chorus" turns it on/off: off ends (host) / leaves
   // (member) / cancels (pending); on starts a new open chorus.
-  const toggle = () => (c ? p.leaveChorus() : p.startChorus("open"));
+  const toggle = async () => {
+    if (busy) return; // a second click mustn't start and then leave
+    setBusy(true);
+    setFailed(false);
+    try {
+      if (c) await p.leaveChorus();
+      else if (!(await p.startChorus("open"))) setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="border-t border-[var(--border)] px-4 py-3">
@@ -224,6 +254,9 @@ function ChorusSection() {
         <p className="mt-2 text-xs text-[var(--muted)]">
           Waiting for {c!.hostName} to approve your request…
         </p>
+      )}
+      {failed && !c && (
+        <p className="mt-1.5 text-xs text-red-400">Couldn&apos;t start a Chorus. Try again.</p>
       )}
       {!c && (
         <p className="mt-1.5 text-xs text-[var(--muted)]">

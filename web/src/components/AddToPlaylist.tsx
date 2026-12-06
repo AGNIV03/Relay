@@ -65,7 +65,10 @@ export function AddToPlaylist({
   }
 
   function toggle() {
-    if (!open) place();
+    if (!open) {
+      place();
+      setResult(null);
+    }
     setOpen((o) => !o);
   }
 
@@ -93,10 +96,12 @@ export function AddToPlaylist({
     try {
       await api.del(`/api/library/tracks/${trackId}`);
       setOpen(false);
-      if (onDeleted) onDeleted();
-      else window.location.reload();
-    } catch {
+      // Lists without their own handler listen for this and drop the row.
+      window.dispatchEvent(new CustomEvent("track-deleted", { detail: trackId }));
+      onDeleted?.();
+    } catch (e) {
       setDeleting(false);
+      alert(e instanceof Error && e.message ? `Couldn't delete: ${e.message}` : "Couldn't delete this song.");
     }
   }
 
@@ -109,7 +114,11 @@ export function AddToPlaylist({
       setOpen(false);
     };
     // Fixed coords go stale on scroll/resize — just close the menu.
-    const onMove = () => setOpen(false);
+    // (Scrolling the menu's own list is not a move.)
+    const onMove = (e: Event) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) return;
+      setOpen(false);
+    };
     document.addEventListener("mousedown", onDown);
     window.addEventListener("scroll", onMove, true);
     window.addEventListener("resize", onMove);

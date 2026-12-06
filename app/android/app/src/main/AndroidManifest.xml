@@ -15,6 +15,9 @@
         android:label="Relay"
         android:name="${applicationName}"
         android:usesCleartextTraffic="true"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher">
         <activity
             android:name=".MainActivity"
@@ -101,11 +104,21 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <!-- Media clients the audio service lets browse the library (see
+             isTrustedCaller in the audio_service fork): declared so the caller
+             check can always look them up, whatever the Android version. -->
+        <package android:name="com.google.android.projection.gearhead"/>
+        <package android:name="com.google.android.googlequicksearchbox"/>
+        <package android:name="com.google.android.apps.googleassistant"/>
+        <package android:name="com.google.android.carassistant"/>
+        <package android:name="com.google.android.wearable.app"/>
+        <package android:name="com.google.android.apps.wear.companion"/>
+        <package android:name="com.google.android.apps.bard"/>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
-        <!-- url_launcher: open https links (Last.fm approval page) in a browser. -->
+        <!-- url_launcher: open https links (help pages, issue tracker) in a browser. -->
         <intent>
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="https"/>

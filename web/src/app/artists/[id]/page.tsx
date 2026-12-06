@@ -4,16 +4,29 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { AlbumCard } from "@/components/AlbumCard";
+import { LoadError } from "@/components/LoadError";
 import type { Artist } from "@/lib/types";
 
 export default function ArtistPage() {
   const { id } = useParams<{ id: string }>();
   const [artist, setArtist] = useState<Artist | null>(null);
 
-  useEffect(() => {
-    api.get<Artist>(`/api/library/artists/${id}`).then(setArtist).catch(() => {});
-  }, [id]);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
+  useEffect(() => {
+    let active = true;
+    setFailed(false);
+    api
+      .get<Artist>(`/api/library/artists/${id}`)
+      .then((a) => active && setArtist(a))
+      .catch(() => active && setFailed(true));
+    return () => {
+      active = false;
+    };
+  }, [id, attempt]);
+
+  if (!artist && failed) return <LoadError what="this artist" onRetry={() => setAttempt((n) => n + 1)} />;
   if (!artist) return <div className="text-[var(--muted)]">Loading…</div>;
 
   return (

@@ -54,7 +54,6 @@ export function LikedProvider({ children }: { children: ReactNode }) {
         else next.add(trackId);
         return next;
       });
-      setVersion((v) => v + 1);
       try {
         if (liked) await api.del(`/api/library/like/${trackId}`);
         else await api.post("/api/library/like", { trackId });
@@ -67,6 +66,9 @@ export function LikedProvider({ children }: { children: ReactNode }) {
           return next;
         });
       }
+      // After the server has answered (either way), so views that refetch on
+      // `version` read the settled state, not the one before the request landed.
+      setVersion((v) => v + 1);
     },
     [likedIds],
   );

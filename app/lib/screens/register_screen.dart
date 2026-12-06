@@ -1,9 +1,10 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../api.dart';
 import '../app_state.dart';
 import '../theme.dart';
+import '../widgets/password_field.dart';
 
 /// Create an account with an invite code (from the login screen). The code is
 /// checked live against the server as it's typed; on success the user is signed
@@ -138,7 +139,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(backgroundColor: Colors.transparent),
-      body: Center(
+      body: SafeArea(
+          top: false,
+          child: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: ConstrainedBox(
@@ -201,21 +204,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      TextField(
+                      PasswordField(
                         controller: _pass,
-                        obscureText: true,
                         autofillHints: const [AutofillHints.newPassword],
-                        decoration: const InputDecoration(
-                          labelText: 'Password',
-                          helperText: 'At least 10 characters',
-                        ),
+                        helperText: 'At least 10 characters',
+                        textInputAction: TextInputAction.next,
                       ),
                       const SizedBox(height: 12),
-                      TextField(
+                      PasswordField(
                         controller: _confirm,
-                        obscureText: true,
+                        label: 'Confirm password',
                         onSubmitted: (_) => _submit(),
-                        decoration: const InputDecoration(labelText: 'Confirm password'),
                       ),
                       const SizedBox(height: 20),
                       FilledButton(
@@ -237,7 +236,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             ),
           ),
         ),
-      ),
+      )),
     );
   }
 }

@@ -285,7 +285,9 @@ export default function AdminPage() {
                         onChange={async (e) => {
                           await api
                             .patch(`/api/admin/users/${u.id}/role`, { role: e.target.value })
-                            .catch(() => {});
+                            .catch((err) =>
+                              alert(`Couldn't change the role: ${err instanceof Error && err.message ? err.message : "try again"}`),
+                            );
                           reloadUsers();
                         }}
                         className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs outline-none focus:border-[var(--accent)]"
@@ -310,7 +312,11 @@ export default function AdminPage() {
                       <button
                         onClick={async () => {
                           if (confirm(`Delete user ${u.username}?`)) {
-                            await api.del(`/api/admin/users/${u.id}`).catch(() => {});
+                            await api
+                              .del(`/api/admin/users/${u.id}`)
+                              .catch((err) =>
+                                alert(`Couldn't delete the user: ${err instanceof Error && err.message ? err.message : "try again"}`),
+                              );
                             reloadUsers();
                           }
                         }}

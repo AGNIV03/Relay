@@ -92,6 +92,8 @@ export function BulkBar({
       if (r.forbidden > 0) {
         alert(`Deleted ${r.deleted}. Skipped ${r.forbidden} you didn’t upload.`);
       }
+    } catch (e) {
+      alert(e instanceof Error && e.message ? `Couldn't delete: ${e.message}` : "Couldn't delete the selected songs.");
     } finally {
       setBusy(false);
     }

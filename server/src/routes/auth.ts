@@ -9,9 +9,10 @@ import {
   issueRefreshToken,
   rotateRefreshToken,
   revokeAllRefreshTokens,
+  revokeSession,
   RefreshRejectedError,
 } from "../lib/refreshTokens.js";
-import { ipLimiter, userLimiter } from "../lib/rateLimit.js";
+import { clientIpKey, ipLimiter, userLimiter } from "../lib/rateLimit.js";
 import { findUsableInvite, normalizeInviteCode, consumeInvite, InviteError } from "../lib/invites.js";
 
 const router = Router();
@@ -39,15 +40,29 @@ const FAIL_MAX_ENTRIES = 10_000;
 const FAIL_FORGET_MS = 24 * 60 * 60_000; // forget a counter a day after its last failure
 const failures = new Map<string, { count: number; last: number; lockedUntil: number }>();
 
+// Two counters per failed login. The strict one is per username AND client IP,
+// so someone guessing from one place is slowed after FREE_ATTEMPTS, without
+// being able to lock the real owner (on another IP) out of their account. The
+// loose one is per username across all IPs (GLOBAL_FREE_ATTEMPTS), which still
+// stops a guess spread over many addresses.
+const GLOBAL_FREE_ATTEMPTS = 30;
 const failKey = (username: string) => username.trim().toLowerCase();
+const failKeys = (username: string, ip: string): [string, number][] => [
+  [`${failKey(username)}|${ip}`, FREE_ATTEMPTS],
+  [failKey(username), GLOBAL_FREE_ATTEMPTS],
+];
 
-function lockedOut(username: string): boolean {
-  const f = failures.get(failKey(username));
-  return !!f && f.lockedUntil > Date.now();
+// Attempts whose password check is still running, per key: without this, a
+// burst of parallel guesses would all pass the lock check before any failed.
+const inFlight = new Map<string, number>();
+
+function lockedOut(key: string, free: number): boolean {
+  const f = failures.get(key);
+  if (f && f.lockedUntil > Date.now()) return true;
+  return (f?.count ?? 0) + (inFlight.get(key) ?? 0) >= free + 5;
 }
 
-function recordFailure(username: string) {
-  const key = failKey(username);
+function recordFailure(key: string, free: number) {
   const now = Date.now();
   if (!failures.has(key) && failures.size >= FAIL_MAX_ENTRIES) {
     for (const [k, v] of failures) if (now - v.last > FAIL_FORGET_MS) failures.delete(k);
@@ -60,9 +75,7 @@ function recordFailure(username: string) {
   const prev = failures.get(key);
   const count = prev && now - prev.last <= FAIL_FORGET_MS ? prev.count + 1 : 1;
   const lockedUntil =
-    count >= FREE_ATTEMPTS
-      ? now + Math.min(BASE_LOCK_MS * 2 ** (count - FREE_ATTEMPTS), MAX_LOCK_MS)
-      : 0;
+    count >= free ? now + Math.min(BASE_LOCK_MS * 2 ** Math.min(count - free, 10), MAX_LOCK_MS) : 0;
   failures.delete(key); // re-insert so insertion order tracks recency
   failures.set(key, { count, last: now, lockedUntil });
 }
@@ -88,19 +101,33 @@ router.post("/login", async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: "Invalid input" });
   const { username, password } = parsed.data;
 
-  if (lockedOut(username)) {
-    return res.status(429).json({ error: "Too many failed attempts — please try again later." });
+  const keys = failKeys(username, clientIpKey(req));
+  if (keys.some(([k, free]) => lockedOut(k, free))) {
+    return res.status(429).json({ error: "Too many failed attempts. Please try again later." });
   }
 
-  const user = await prisma.user.findUnique({ where: { username } });
-  // Always run exactly one bcrypt compare (dummy hash for unknown users).
-  const ok = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+  for (const [k] of keys) inFlight.set(k, (inFlight.get(k) ?? 0) + 1);
+  let user: Awaited<ReturnType<typeof prisma.user.findUnique>>;
+  let ok: boolean;
+  try {
+    user = await prisma.user.findUnique({ where: { username } });
+    // Always run exactly one bcrypt compare (dummy hash for unknown users).
+    ok = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+  } finally {
+    for (const [k] of keys) {
+      const n = (inFlight.get(k) ?? 1) - 1;
+      if (n <= 0) inFlight.delete(k);
+      else inFlight.set(k, n);
+    }
+  }
   if (!user || !ok) {
-    recordFailure(username);
+    for (const [k, free] of keys) recordFailure(k, free);
     return res.status(401).json({ error: "Invalid username or password" });
   }
 
-  failures.delete(failKey(username));
+  // A correct password clears this client's counter, not the account-wide one
+  // (an attacker elsewhere shouldn't get a fresh start each time the owner logs in).
+  failures.delete(keys[0][0]);
   res.json(await sessionFor(user));
 });
 
@@ -158,6 +185,23 @@ router.post("/change-password", requireAuth, changePasswordLimiter, async (req, 
   res.json({ ok: true, ...(await sessionFor(updated)) });
 });
 
+/** POST /api/auth/logout { refreshToken } — "sign out" on this device: revokes
+ *  the session that refresh token belongs to, so a copy of it is useless. The
+ *  refresh token is the credential (the access token may already have expired).
+ *  Always 204: there is nothing useful to tell a caller with a bad token. */
+router.post("/logout", async (req, res) => {
+  const parsed = z.object({ refreshToken: z.string().min(1).max(4000) }).safeParse(req.body);
+  if (parsed.success) {
+    try {
+      const payload = verifyToken(parsed.data.refreshToken);
+      if (payload.type === "refresh") await revokeSession(payload.jti, payload.sub);
+    } catch {
+      /* expired or forged: nothing to revoke */
+    }
+  }
+  res.status(204).end();
+});
+
 /** POST /api/auth/logout-all — "sign out of all devices": revokes every token
  *  this user holds, including the caller's. */
 router.post("/logout-all", requireAuth, async (req, res) => {
@@ -192,7 +236,7 @@ router.get("/invite/:code", inviteCheckLimiter, async (req, res) => {
   res.json(invite ? { valid: true, role: invite.role } : { valid: false });
 });
 
-const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,32}$/;
+export const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,32}$/;
 const registerSchema = z.object({
   code: z.string().min(1).max(64),
   username: z.string().trim().regex(USERNAME_RE),

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A per-tab [Navigator] so detail pages (playlist/artist/album/liked) push
 /// WITHIN the tab's content area, keeping the persistent chrome (bottom nav +

@@ -17,9 +17,16 @@ export const MAX_IMPORT_ENTRIES = 5000;
 
 // ---- Parsing ---------------------------------------------------------------
 
+// No real artist/title line is anywhere near this long. The patterns below
+// backtrack quadratically on long runs of spaces or brackets, so an uncapped
+// multi-megabyte "line" would freeze the server for hours.
+export const MAX_LINE = 500;
+const capped = (s: string) => (s.length > MAX_LINE ? s.slice(0, MAX_LINE) : s);
+
 /** Split "Artist - Title" (hyphen, en or em dash). No separator → title only. */
-function splitArtistTitle(s: string): { artist: string | null; title: string } {
-  const m = /^(.+?)\s+[-–—]\s+(.+)$/.exec(s.trim());
+export function splitArtistTitle(raw: string): { artist: string | null; title: string } {
+  const s = capped(raw.trim());
+  const m = /^(.+?)\s+[-–—]\s+(.+)$/.exec(s);
   if (m && m[1].trim() && m[2].trim()) return { artist: m[1].trim(), title: m[2].trim() };
   return { artist: null, title: s.trim() };
 }
@@ -187,7 +194,8 @@ function basic(s: string): string {
 
 /** Normalized title: no accents/punctuation, no "(Remastered 2011)" / "[Live]"
  *  suffixes, no "feat. X", no " - 2011 Remaster" tails. */
-export function normTitle(s: string): string {
+export function normTitle(raw: string): string {
+  const s = capped(raw);
   let t = s.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
   t = t.replace(/\s*[([{][^)\]}]*[)\]}]/g, " "); // bracketed suffixes
   t = t.replace(/\s+(feat\.?|ft\.?|featuring)\s+.*$/, ""); // unbracketed feat.

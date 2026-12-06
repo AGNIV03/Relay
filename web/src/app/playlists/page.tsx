@@ -7,6 +7,7 @@ import { api, playlistCoverUrl } from "@/lib/api";
 import { pickSort, seededShuffle, type SortState } from "@/lib/trackSort";
 import { SortMenu } from "@/components/SortMenu";
 import { ImportPlaylistDialog } from "@/components/ImportPlaylistDialog";
+import { LoadError } from "@/components/LoadError";
 import type { Playlist } from "@/lib/types";
 
 type PlOrder = "shuffle" | "name" | "songs";
@@ -22,6 +23,9 @@ export default function PlaylistsPage() {
   const [q, setQ] = useState("");
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState(false);
   // Default order is random. A per-visit seed keeps it stable across reloads
   // (create/delete); picking "Shuffle" in the sort menu reshuffles.
   const [sort, setSort] = useState<SortState<PlOrder>>({ order: "shuffle", asc: true });
@@ -49,22 +53,39 @@ export default function PlaylistsPage() {
   function load() {
     api
       .get<Playlist[]>("/api/playlists")
-      .then(setPlaylists)
+      .then((p) => {
+        setPlaylists(p);
+        setLoadError(false);
+      })
+      .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
   }
   useEffect(load, []);
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim()) return;
-    await api.post("/api/playlists", { name: name.trim() });
-    setName("");
-    load();
+    if (!name.trim() || creating) return;
+    setCreating(true);
+    setError(null);
+    try {
+      await api.post("/api/playlists", { name: name.trim() });
+      setName("");
+      load();
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : "Couldn't create the playlist");
+    } finally {
+      setCreating(false);
+    }
   }
 
   async function remove(id: string) {
     if (!confirm("Delete this playlist?")) return;
-    await api.del(`/api/playlists/${id}`);
+    setError(null);
+    try {
+      await api.del(`/api/playlists/${id}`);
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : "Couldn't delete the playlist");
+    }
     load();
   }
 
@@ -81,7 +102,8 @@ export default function PlaylistsPage() {
         />
         <button
           type="submit"
-          className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--accent-ink)] hover:brightness-110"
+          disabled={creating}
+          className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--accent-ink)] hover:brightness-110 disabled:opacity-50"
         >
           Create
         </button>
@@ -94,6 +116,7 @@ export default function PlaylistsPage() {
           <FileUp size={15} /> Import
         </button>
       </form>
+      {error && <div className="-mt-3 mb-4 text-sm text-red-400">{error}</div>}
       {importing && <ImportPlaylistDialog onClose={() => setImporting(false)} onImported={load} />}
 
       <div className="mb-6 flex items-center gap-3">
@@ -124,6 +147,8 @@ export default function PlaylistsPage() {
         );
         return loading ? (
           <div className="text-[var(--muted)]">Loading…</div>
+        ) : loadError && playlists.length === 0 ? (
+          <LoadError what="your playlists" onRetry={load} />
         ) : playlists.length === 0 ? (
           <div className="text-[var(--muted)]">No playlists yet. Create one above.</div>
         ) : shown.length === 0 ? (

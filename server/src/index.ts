@@ -5,10 +5,12 @@ import rateLimit from "express-rate-limit";
 import { env } from "./lib/env.js";
 import { clientIpKey } from "./lib/rateLimit.js";
 import { startRefreshTokenPrune } from "./lib/refreshTokens.js";
+import { startStagedSweep } from "./services/stagedUploads.js";
 import { ensureFirstAdmin } from "./bootstrap.js";
 
 import authRoutes from "./routes/auth.js";
 import libraryRoutes from "./routes/library.js";
+import stagedRoutes from "./routes/staged.js";
 import streamRoutes from "./routes/stream.js";
 import searchRoutes from "./routes/search.js";
 import playlistRoutes from "./routes/playlists.js";
@@ -76,6 +78,7 @@ app.use("/api/auth/login", authLimiter);
 app.use("/api/auth/refresh", authLimiter);
 
 app.use("/api/auth", authRoutes);
+app.use("/api/library/staged", stagedRoutes); // before /api/library
 app.use("/api/library", libraryRoutes);
 app.use("/api/stream", streamRoutes);
 app.use("/api/search", searchRoutes);
@@ -95,8 +98,24 @@ app.use(
     res: express.Response,
     _next: express.NextFunction,
   ) => {
-    console.error("[error]", err);
     if (res.headersSent) return;
+    // Upload limits (multer): a client mistake, not a server fault.
+    if (err.name === "MulterError") {
+      const tooBig = (err as Error & { code?: string }).code === "LIMIT_FILE_SIZE";
+      return res
+        .status(tooBig ? 413 : 400)
+        .json({ error: tooBig ? "That file is too large" : "Upload rejected" });
+    }
+    // Client mistakes surfaced by middleware (malformed JSON, body too large,
+    // ...) carry a 4xx status: answer with it instead of a blanket 500.
+    const status = (err as Error & { status?: number; statusCode?: number }).status ??
+      (err as Error & { statusCode?: number }).statusCode;
+    if (typeof status === "number" && status >= 400 && status < 500) {
+      const msg =
+        status === 413 ? "Request too large" : status === 404 ? "Not found" : "Invalid request";
+      return res.status(status).json({ error: msg });
+    }
+    console.error("[error]", err);
     res.status(500).json({ error: "Internal server error" });
   },
 );
@@ -104,6 +123,7 @@ app.use(
 async function main() {
   await ensureFirstAdmin();
   startRefreshTokenPrune();
+  startStagedSweep();
   const server = app.listen(env.port, () => {
     console.log(`[server] listening on http://localhost:${env.port}`);
     console.log(`[server] music path: ${env.musicPath}`);

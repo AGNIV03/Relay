@@ -90,13 +90,26 @@ export function SquigglyProgress({
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  const seekFromEvent = (clientX: number) => {
+  // While dragging only the thumb moves; the seek itself is sent once, on
+  // release (each seek may be a Chorus command or reload a cast transcode).
+  const pending = useRef<number | null>(null);
+  const moveTo = (clientX: number) => {
     const wrap = wrapRef.current;
     if (!wrap || !dur.current) return;
     const rect = wrap.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     dispPos.current = frac * dur.current;
-    onSeek(frac * dur.current);
+    pending.current = frac * dur.current;
+  };
+  const commit = () => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    const to = pending.current;
+    pending.current = null;
+    if (to != null) {
+      realPos.current = to; // hold the thumb there until the new position reports in
+      onSeek(to);
+    }
   };
 
   return (
@@ -106,16 +119,15 @@ export function SquigglyProgress({
       onPointerDown={(e) => {
         dragging.current = true;
         (e.target as Element).setPointerCapture?.(e.pointerId);
-        seekFromEvent(e.clientX);
+        moveTo(e.clientX);
       }}
       onPointerMove={(e) => {
-        if (dragging.current) seekFromEvent(e.clientX);
+        if (dragging.current) moveTo(e.clientX);
       }}
-      onPointerUp={() => {
-        dragging.current = false;
-      }}
+      onPointerUp={commit}
       onPointerCancel={() => {
         dragging.current = false;
+        pending.current = null;
       }}
     >
       <svg width="100%" height="26" className="overflow-visible">

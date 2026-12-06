@@ -8,6 +8,8 @@ import android.content.ComponentName;
 import android.util.Log;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.AudioManager;
@@ -18,6 +20,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
+import android.os.Process;
 import android.support.v4.media.MediaBrowserCompat;
 import android.support.v4.media.MediaDescriptionCompat;
 import android.support.v4.media.MediaMetadataCompat;
@@ -846,15 +849,79 @@ public class AudioService extends MediaBrowserServiceCompat {
 
     @Override
     public BrowserRoot onGetRoot(String clientPackageName, int clientUid, Bundle rootHints) {
+        // PATCH(relay): the service is exported (Android Auto, System UI and the
+        // Assistant must bind it), and browse items carry artwork URLs that hold
+        // a media token, so only known callers may browse. Null refuses the
+        // connection.
+        if (!isTrustedCaller(clientPackageName, clientUid)) {
+            Log.w("RelayAA", "onGetRoot: refused " + clientPackageName);
+            return null;
+        }
         Boolean isRecentRequest = rootHints == null ? null : (Boolean)rootHints.getBoolean(BrowserRoot.EXTRA_RECENT);
         if (isRecentRequest == null) isRecentRequest = false;
-        Log.i("RelayAA", "onGetRoot: client=" + clientPackageName + " recent=" + isRecentRequest);
         Bundle extras = config.getBrowsableRootExtras();
         return new BrowserRoot(isRecentRequest ? RECENT_ROOT_ID : BROWSABLE_ROOT_ID, extras);
         // The response must be given synchronously, and we can't get a
         // synchronous response from the Dart layer. For now, we hardcode
         // the root to "root". This may improve in media2.
         //return listener.onGetRoot(clientPackageName, clientUid, rootHints);
+    }
+
+    // Media clients installed from the Play Store on devices where they are not
+    // part of the system image. MediaBrowserServiceCompat has already checked
+    // that the package name belongs to the calling uid.
+    private static final List<String> TRUSTED_PLAY_CLIENTS = Arrays.asList(
+            "com.google.android.projection.gearhead",   // Android Auto
+            "com.google.android.googlequicksearchbox",  // Google app / Assistant
+            "com.google.android.apps.googleassistant",
+            "com.google.android.carassistant",
+            "com.google.android.wearable.app",          // Wear OS
+            "com.google.android.apps.wear.companion",
+            "com.google.android.apps.bard");            // Gemini
+
+    private boolean isTrustedCaller(String packageName, int uid) {
+        if (uid == Process.myUid() || uid == Process.SYSTEM_UID) return true;
+        if (packageName == null) return false;
+        PackageManager pm = getPackageManager();
+        try {
+            // Anything on the system image: System UI, Bluetooth (car stereos),
+            // Android Auto on Android 10+, Automotive's media app.
+            ApplicationInfo info = pm.getApplicationInfo(packageName, 0);
+            if ((info.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0) {
+                return true;
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+        // Apps the user allowed to control media (notification listeners hold this).
+        if (pm.checkPermission("android.permission.MEDIA_CONTENT_CONTROL", packageName)
+                == PackageManager.PERMISSION_GRANTED) {
+            return true;
+        }
+        if (!TRUSTED_PLAY_CLIENTS.contains(packageName)) return false;
+        // A sideloaded app could borrow one of those names on a phone without the
+        // real one, so also require that the Play Store installed it.
+        try {
+            String installer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? pm.getInstallSourceInfo(packageName).getInstallingPackageName()
+                    : pm.getInstallerPackageName(packageName);
+            return "com.android.vending".equals(installer);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // PATCH(relay): hold a browse request until the Flutter engine attaches. The
+    // list is bounded: returns false when it is full, and the caller then
+    // answers the request straight away.
+    private static final int MAX_PENDING_BROWSE = 32;
+
+    private static boolean holdBrowseRequest(Runnable request) {
+        synchronized (pendingBrowseRequests) {
+            if (pendingBrowseRequests.size() >= MAX_PENDING_BROWSE) return false;
+            pendingBrowseRequests.add(request);
+            return true;
+        }
     }
 
     @Override
@@ -864,19 +931,16 @@ public class AudioService extends MediaBrowserServiceCompat {
 
     @Override
     public void onLoadChildren(final String parentMediaId, final Result<List<MediaBrowserCompat.MediaItem>> result, final Bundle options) {
-        Log.i("RelayAA", "onLoadChildren: parent=" + parentMediaId + " listener=" + (listener != null ? "ready" : "NULL->holding"));
         // PATCH(relay): if the Flutter engine hasn't attached yet (cold start via
         // Android Auto binding the service), DON'T answer with an empty list —
         // Android Auto caches that as a permanent "No items". Detach the result
         // and replay the request once the listener attaches.
         if (listener == null) {
             result.detach();
-            synchronized (pendingBrowseRequests) {
-                pendingBrowseRequests.add(() -> {
-                    if (listener != null) listener.onLoadChildren(parentMediaId, result, options);
-                    else result.sendResult(new ArrayList<>());
-                });
-            }
+            if (!holdBrowseRequest(() -> {
+                if (listener != null) listener.onLoadChildren(parentMediaId, result, options);
+                else result.sendResult(new ArrayList<>());
+            })) result.sendResult(new ArrayList<>());
             return;
         }
         listener.onLoadChildren(parentMediaId, result, options);
@@ -886,12 +950,10 @@ public class AudioService extends MediaBrowserServiceCompat {
     public void onLoadItem(final String itemId, final Result<MediaBrowserCompat.MediaItem> result) {
         if (listener == null) {
             result.detach();
-            synchronized (pendingBrowseRequests) {
-                pendingBrowseRequests.add(() -> {
-                    if (listener != null) listener.onLoadItem(itemId, result);
-                    else result.sendResult(null);
-                });
-            }
+            if (!holdBrowseRequest(() -> {
+                if (listener != null) listener.onLoadItem(itemId, result);
+                else result.sendResult(null);
+            })) result.sendResult(null);
             return;
         }
         listener.onLoadItem(itemId, result);
@@ -899,15 +961,12 @@ public class AudioService extends MediaBrowserServiceCompat {
 
     @Override
     public void onSearch(final String query, final Bundle extras, final Result<List<MediaBrowserCompat.MediaItem>> result) {
-        Log.i("RelayAA", "onSearch: q=" + query + " listener=" + (listener != null ? "ready" : "NULL->holding"));
         if (listener == null) {
             result.detach();
-            synchronized (pendingBrowseRequests) {
-                pendingBrowseRequests.add(() -> {
-                    if (listener != null) listener.onSearch(query, extras, result);
-                    else result.sendResult(new ArrayList<>());
-                });
-            }
+            if (!holdBrowseRequest(() -> {
+                if (listener != null) listener.onSearch(query, extras, result);
+                else result.sendResult(new ArrayList<>());
+            })) result.sendResult(new ArrayList<>());
             return;
         }
         listener.onSearch(query, extras, result);

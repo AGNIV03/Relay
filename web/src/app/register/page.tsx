@@ -7,6 +7,7 @@ import { Check, X } from "lucide-react";
 import { tokens } from "@/lib/api";
 import { authApi } from "@/lib/api2";
 import { useAuth } from "@/context/AuthContext";
+import { PasswordInput } from "@/components/PasswordInput";
 
 const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,32}$/;
 
@@ -71,7 +72,7 @@ function RegisterForm() {
       const data = await authApi.register(code.trim(), username, password);
       // Same token storage as login; a full navigation lets AuthProvider load the
       // session (and the player its media token) from scratch.
-      tokens.set(data.accessToken, data.refreshToken);
+      await tokens.set(data.accessToken, data.refreshToken);
       window.location.href = "/";
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't create the account");
@@ -140,22 +141,22 @@ function RegisterForm() {
         />
 
         <label className="mb-1 block text-sm text-[var(--muted)]">Password</label>
-        <input
-          type="password"
+        <PasswordInput
           value={password}
-          onChange={(e) => setPassword(e.target.value)}
+          onChange={setPassword}
           placeholder="min 10 characters"
           autoComplete="new-password"
-          className={`${inputCls} mb-4`}
+          wrapperClassName="mb-4"
+          className={inputCls}
         />
 
         <label className="mb-1 block text-sm text-[var(--muted)]">Confirm password</label>
-        <input
-          type="password"
+        <PasswordInput
           value={confirm}
-          onChange={(e) => setConfirm(e.target.value)}
+          onChange={setConfirm}
           autoComplete="new-password"
-          className={`${inputCls} mb-6`}
+          wrapperClassName="mb-6"
+          className={inputCls}
         />
 
         <button

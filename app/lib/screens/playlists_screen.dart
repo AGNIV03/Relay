@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:math' show Random;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../api.dart';
 import '../app_icons.dart';
 import '../events.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../widgets/app_lifecycle.dart';
+import '../widgets/load_failed.dart';
 import 'import_playlist_screen.dart';
 import 'liked_songs_screen.dart';
 import 'playlist_detail_screen.dart';
@@ -92,7 +94,9 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     _load();
     playlistsChanged.addListener(_reload); // refresh when a playlist is created/deleted elsewhere
     // Poll for cross-device sync (a playlist created on another device appears here).
-    _sync = Timer.periodic(const Duration(seconds: 8), (_) => _reload());
+    _sync = Timer.periodic(const Duration(seconds: 8), (_) {
+      if (appInForeground) _reload();
+    });
   }
 
   @override
@@ -141,7 +145,12 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
       ),
     );
     if (name != null && name.isNotEmpty && mounted) {
-      await context.read<Api>().createPlaylist(name);
+      final messenger = ScaffoldMessenger.of(context);
+      try {
+        await context.read<Api>().createPlaylist(name);
+      } catch (_) {
+        messenger.showSnackBar(const SnackBar(content: Text("Couldn't create the playlist")));
+      }
       if (mounted) setState(_load);
     }
   }
@@ -189,7 +198,12 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
       ),
     );
     if (ok == true && mounted) {
-      await context.read<Api>().deletePlaylist(pl.id);
+      final messenger = ScaffoldMessenger.of(context);
+      try {
+        await context.read<Api>().deletePlaylist(pl.id);
+      } catch (_) {
+        messenger.showSnackBar(const SnackBar(content: Text("Couldn't delete the playlist")));
+      }
       if (mounted) setState(_load);
     }
   }
@@ -233,6 +247,11 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
             child: FutureBuilder<List<Playlist>>(
               future: _future,
               builder: (context, snap) {
+                if (snap.hasError && !snap.hasData) {
+                  return LoadFailed(
+                      message: "Couldn't load your playlists",
+                      onRetry: () => setState(_load));
+                }
                 if (!snap.hasData) return const Center(child: CircularProgressIndicator());
                 final ql = _q.toLowerCase();
                 final playlists = _ordered(ql.isEmpty
@@ -285,7 +304,8 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                   ));
                   if (mounted) setState(_load); // refresh cover/order on return
                 },
-                onLongPress: () => _delete(pl),
+                // Only your own playlists can be deleted (the server refuses others).
+                onLongPress: pl.owned ? () => _delete(pl) : null,
               );
                   },
                 );

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart' show MediaType;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'events.dart';
 import 'feature_models.dart';
@@ -149,7 +150,10 @@ class Api {
           host.startsWith('[fe80:') ||
           host.startsWith('[fd') ||
           host.endsWith('.local') ||
-          RegExp(r'^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)').hasMatch(host);
+          // Only a real IPv4 literal counts ("10.example.com" is a public name).
+          (RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(host) &&
+              RegExp(r'^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)')
+                  .hasMatch(host));
       if (!isLocal) u = u.replaceFirst('http://', 'https://');
     }
     return u;
@@ -158,11 +162,15 @@ class Api {
   // ---- Auth ----
   Future<AppUser> login(String url, String username, String password) async {
     baseUrl = normalizeServerUrl(url);
-    final res = await http.post(
-      _uri('/api/auth/login'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'username': username, 'password': password}),
-    );
+    final res = await http
+        .post(
+          _uri('/api/auth/login'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'username': username, 'password': password}),
+        )
+        .timeout(const Duration(seconds: 20),
+            onTimeout: () => throw ApiException(
+                "The server didn't answer. Check the address and your connection."));
     if (res.statusCode != 200) {
       throw ApiException(_errorMessage(res));
     }
@@ -197,14 +205,19 @@ class Api {
     if (token == null) return false;
     final http.Response res;
     try {
-      res = await http.post(
-        _uri('/api/auth/refresh'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'refreshToken': token}),
-      );
+      res = await http
+          .post(
+            _uri('/api/auth/refresh'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'refreshToken': token}),
+          )
+          .timeout(const Duration(seconds: 20));
     } catch (_) {
       return false; // network failure: keep the tokens, try again later
     }
+    // Signed out (or signed in as someone else) while the request was in
+    // flight: its answer belongs to a session that no longer exists here.
+    if (_refresh != token) return false;
     if (res.statusCode == 401) {
       // The session was revoked server-side (or this refresh token was already
       // used, which revokes its family): the tokens are dead for good.
@@ -245,6 +258,26 @@ class Api {
       _refresh = body['refreshToken'] as String? ?? _refresh;
       await _persist();
     }
+  }
+
+  /// Sign out of this device: revoke this session on the server (best effort,
+  /// so a stolen copy of the refresh token dies with it), then drop the tokens.
+  Future<void> logout() async {
+    final token = _refresh;
+    if (token != null && baseUrl.isNotEmpty) {
+      try {
+        await http
+            .post(
+              _uri('/api/auth/logout'),
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({'refreshToken': token}),
+            )
+            .timeout(const Duration(seconds: 4));
+      } catch (_) {
+        // Offline or an older server: signing out locally still happens.
+      }
+    }
+    await clearTokens();
   }
 
   /// Revoke every token for this account, on every device (including this one).
@@ -288,30 +321,21 @@ class Api {
     return AppUser.fromJson(body['user']);
   }
 
-  // ---- Scrobbling accounts (ListenBrainz / Last.fm) ----
+  // ---- Scrobbling account (ListenBrainz or a compatible server) ----
   Future<ScrobblingStatus> scrobbling() async =>
       ScrobblingStatus.fromJson((await _get('/api/scrobbling') as Map).cast<String, dynamic>());
 
-  Future<ScrobblingStatus> connectListenBrainz(String token) async => ScrobblingStatus.fromJson(
-      (await _send('POST', '/api/scrobbling/listenbrainz', body: {'token': token.trim()}) as Map)
-          .cast<String, dynamic>());
+  /// Connect with a user token. [url] points at a self-hosted server that speaks
+  /// the ListenBrainz API (Koito, Maloja ...); empty means listenbrainz.org.
+  Future<ScrobblingStatus> connectListenBrainz(String token, {String? url}) async {
+    final u = url?.trim() ?? '';
+    return ScrobblingStatus.fromJson((await _send('POST', '/api/scrobbling/listenbrainz',
+            body: {'token': token.trim(), if (u.isNotEmpty) 'url': u}) as Map)
+        .cast<String, dynamic>());
+  }
 
   Future<ScrobblingStatus> disconnectListenBrainz() async => ScrobblingStatus.fromJson(
       (await _send('DELETE', '/api/scrobbling/listenbrainz') as Map).cast<String, dynamic>());
-
-  /// Begin Last.fm auth: the user approves [authUrl] in a browser, then we call
-  /// [completeLastfm] with [token].
-  Future<({String authUrl, String token})> startLastfm() async {
-    final j = await _send('POST', '/api/scrobbling/lastfm/start') as Map;
-    return (authUrl: j['authUrl'] as String, token: j['token'] as String);
-  }
-
-  Future<ScrobblingStatus> completeLastfm(String token) async => ScrobblingStatus.fromJson(
-      (await _send('POST', '/api/scrobbling/lastfm/complete', body: {'token': token}) as Map)
-          .cast<String, dynamic>());
-
-  Future<ScrobblingStatus> disconnectLastfm() async => ScrobblingStatus.fromJson(
-      (await _send('DELETE', '/api/scrobbling/lastfm') as Map).cast<String, dynamic>());
 
   // ---- Grouped search ----
   /// Songs / artists / albums / playlists matching [q].
@@ -409,9 +433,17 @@ class Api {
   }
 
   // ---- Generic request helpers (with one refresh retry) ----
+  // One client for ordinary requests (a new one per call was never closed).
+  final http.Client _client = http.Client();
+  // Generous: a playlist import or a lyrics translation can take a while.
+  static const _requestTimeout = Duration(seconds: 120);
+  static Never _timedOut() => throw ApiException('The server took too long to answer');
+
   Future<dynamic> _get(String path, {bool retry = true}) async {
     final used = _access;
-    final res = await http.get(_uri(path), headers: _headers);
+    final res = await _client
+        .get(_uri(path), headers: _headers)
+        .timeout(_requestTimeout, onTimeout: _timedOut);
     if (res.statusCode == 401 && retry && await _refreshAfter401(used)) {
       return _get(path, retry: false);
     }
@@ -424,8 +456,10 @@ class Api {
     final req = http.Request(method, _uri(path));
     req.headers.addAll(_headers);
     if (body != null) req.body = jsonEncode(body);
-    final streamed = await http.Client().send(req);
-    final res = await http.Response.fromStream(streamed);
+    final res = await _client
+        .send(req)
+        .then(http.Response.fromStream)
+        .timeout(_requestTimeout, onTimeout: _timedOut);
     if (res.statusCode == 401 && retry && await _refreshAfter401(used)) {
       return _send(method, path, body: body, retry: false);
     }
@@ -461,12 +495,30 @@ class Api {
   }
 
   // ---- Songs (flat list + search) ----
-  Future<List<Track>> tracks({String? q, int limit = 500}) async {
-    final params = <String, String>{'limit': '$limit'};
-    if (q != null && q.trim().isNotEmpty) params['q'] = q.trim();
-    final qs = Uri(queryParameters: params).query;
-    final j = await _get('/api/library/tracks?$qs');
-    return (j['tracks'] as List).map((e) => Track.fromJson(e)).toList();
+  /// Without [q] and [limit] this returns the WHOLE library, fetched in pages
+  /// (the server caps one response at 1000 songs). A search, or an explicit
+  /// [limit], is a single request.
+  Future<List<Track>> tracks({String? q, int? limit}) async {
+    final search = q != null && q.trim().isNotEmpty;
+    Future<Map> page(int take, int offset) async {
+      final params = <String, String>{'limit': '$take', if (offset > 0) 'offset': '$offset'};
+      if (search) params['q'] = q.trim();
+      return await _get('/api/library/tracks?${Uri(queryParameters: params).query}') as Map;
+    }
+
+    List<Track> parse(Map j) => (j['tracks'] as List).map((e) => Track.fromJson(e)).toList();
+    if (search || limit != null) return parse(await page(limit ?? 500, 0));
+    const size = 1000;
+    final out = <Track>[];
+    // 50 pages = 50,000 songs: a bound, in case a server keeps answering.
+    for (var i = 0; i < 50; i++) {
+      final j = await page(size, out.length);
+      final got = parse(j);
+      out.addAll(got);
+      final total = j['total'];
+      if (got.length < size || (total is int && out.length >= total)) break;
+    }
+    return out;
   }
 
   /// Hydrate specific tracks by id, preserving order (Chorus host resolving a
@@ -502,7 +554,7 @@ class Api {
 
   // ---- Playback history / personal stats ----
   /// A finished play (>= 50% or >= 4 min of a track >= 30 s), sent once per play.
-  /// [startedAt] = when this play began. Forwarded to ListenBrainz / Last.fm.
+  /// [startedAt] = when this play began. Forwarded to ListenBrainz.
   Future<void> scrobbleComplete(String trackId, DateTime startedAt) => _send(
         'POST',
         '/api/library/scrobble/complete',
@@ -568,237 +620,129 @@ class Api {
     return (lang: j['lang'] as String?, translated: j['translated'] as String?);
   }
 
-  // ---- Uploads ----
-  /// Upload local audio files (multipart). Server restricts to MP3/FLAC and
-  /// validates contents. Returns {added, failed, addedNames, failedNames, ...}.
-  /// [onProgress] reports (bytesSent, totalBytes) as the body streams out.
-  Future<Map<String, dynamic>> uploadTracks(List<String> paths,
-      {bool retry = true, void Function(int sent, int total)? onProgress}) async {
-    final req = http.MultipartRequest('POST', _uri('/api/library/upload'));
-    if (_access != null) req.headers['Authorization'] = 'Bearer $_access';
-    for (final p in paths) {
-      req.files.add(await http.MultipartFile.fromPath('files', p));
-    }
-    final client = http.Client();
-    final http.Response res;
-    try {
-      final streamed = await client.send(_CountingRequest.multipart(req, onProgress));
-      res = await http.Response.fromStream(streamed);
-    } finally {
-      client.close();
-    }
-    if (res.statusCode == 401 && retry && await _tryRefresh()) {
-      return uploadTracks(paths, retry: false, onProgress: onProgress);
-    }
-    if (res.statusCode >= 400) throw ApiException(_errorMessage(res));
-    return jsonDecode(res.body) as Map<String, dynamic>;
+  // ---- Upload box (staged uploads) ----
+  // Files are uploaded and checked first ("staged"); they join the library only
+  // when the user adds them. The server drops what is left after 24 hours.
+
+  static const uploadExtensions = ['mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wav'];
+
+  static bool isUploadable(String name) {
+    final dot = name.lastIndexOf('.');
+    return dot >= 0 && uploadExtensions.contains(name.substring(dot + 1).toLowerCase());
   }
 
   /// Size at/above which a file is uploaded in chunks (Cloudflare caps a single
   /// request body at ~100MB).
   static const chunkThreshold = 90 * 1024 * 1024;
 
-  /// Upload one large file in 64MB chunks (each under the CDN cap), then finalize.
-  /// [onProgress] reports (bytesSent, fileSize) across all chunks.
-  Future<Map<String, dynamic>> uploadTrackChunked(String filePath,
-      {bool retry = true, void Function(int sent, int total)? onProgress}) async {
-    const chunkSize = 64 * 1024 * 1024;
-    final file = File(filePath);
+  /// Send a request that [_send] can't express (streamed / multipart body), with
+  /// the same single refresh-and-retry on a 401. [build] is called once per
+  /// attempt, since a streamed request can only be sent once.
+  Future<http.Response> _sendRaw(http.BaseRequest Function() build) async {
+    for (var attempt = 0;; attempt++) {
+      final used = _access;
+      final client = http.Client();
+      final http.Response res;
+      try {
+        res = await http.Response.fromStream(await client.send(build()));
+      } finally {
+        client.close();
+      }
+      if (res.statusCode == 401 && attempt == 0 && await _refreshAfter401(used)) continue;
+      if (res.statusCode >= 400) throw ApiException(_errorMessage(res), status: res.statusCode);
+      return res;
+    }
+  }
+
+  Map<String, String> get _authHeader =>
+      {if (_access != null) 'Authorization': 'Bearer $_access'};
+
+  /// Upload one local file into the upload box. The body streams from disk, so
+  /// memory use stays flat whatever the file size; files of [chunkThreshold] or
+  /// more go up in 64MB chunks. [onProgress] reports (bytesSent, fileSize).
+  Future<StageResult> stageFile(String path, String name,
+      {void Function(int sent, int total)? onProgress}) async {
+    final file = File(path);
     final size = await file.length();
-    final total = size <= 0 ? 1 : (size / chunkSize).ceil();
+    if (size < chunkThreshold) {
+      final res = await _sendRaw(() {
+        final m = http.MultipartRequest('POST', _uri('/api/library/staged'));
+        m.headers.addAll(_authHeader);
+        m.files.add(http.MultipartFile('files', file.openRead(), size, filename: name));
+        return _CountingRequest.multipart(
+            m, onProgress == null ? null : (s, t) => onProgress(t <= 0 ? 0 : (s * size) ~/ t, size));
+      });
+      return StageResult.fromJson((jsonDecode(res.body) as Map).cast<String, dynamic>());
+    }
+    const chunkSize = 64 * 1024 * 1024;
     final uploadId =
-        '${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}${filePath.hashCode.toUnsigned(31).toRadixString(36)}';
-    final raf = await file.open();
-    try {
-      for (var i = 0; i < total; i++) {
-        final bytes = await raf.read(chunkSize);
-        if (bytes.isEmpty) break;
-        final before = i * chunkSize;
-        final client = http.Client();
-        final http.Response res;
-        try {
-          final streamed = await client.send(_CountingRequest.bytes(
+        '${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}${path.hashCode.toUnsigned(31).toRadixString(36)}';
+    for (var start = 0, i = 0; start < size; start += chunkSize, i++) {
+      final end = start + chunkSize > size ? size : start + chunkSize;
+      await _sendRaw(() => _CountingRequest(
             'POST',
             _uri('/api/library/upload/chunk?uploadId=$uploadId&index=$i'),
-            bytes,
-            {
-              'Content-Type': 'application/octet-stream',
-              if (_access != null) 'Authorization': 'Bearer $_access',
-            },
-            onProgress == null ? null : (s, _) => onProgress(before + s, size),
+            file.openRead(start, end),
+            end - start,
+            onProgress == null ? null : (s, _) => onProgress(start + s, size),
+            headers: {'Content-Type': 'application/octet-stream', ..._authHeader},
           ));
-          res = await http.Response.fromStream(streamed);
-        } finally {
-          client.close();
-        }
-        if (res.statusCode == 401 && retry && await _tryRefresh()) {
-          await raf.close();
-          return uploadTrackChunked(filePath, retry: false, onProgress: onProgress);
-        }
-        if (res.statusCode >= 400) throw ApiException(_errorMessage(res));
-      }
-    } finally {
-      await raf.close();
     }
-    final fin = await http.post(
-      _uri('/api/library/upload/finalize'),
-      headers: {
-        'Content-Type': 'application/json',
-        if (_access != null) 'Authorization': 'Bearer $_access',
-      },
-      body: jsonEncode({'uploadId': uploadId, 'filename': file.uri.pathSegments.last}),
-    );
-    if (fin.statusCode >= 400) throw ApiException(_errorMessage(fin));
-    return jsonDecode(fin.body) as Map<String, dynamic>;
+    final j = await _send('POST', '/api/library/staged/finalize',
+        body: {'uploadId': uploadId, 'filename': name, 'size': size});
+    return StageResult.fromJson((j as Map).cast<String, dynamic>());
   }
 
-  /// Upload any number of files reliably. Small files are grouped into size-capped
-  /// multipart batches so a single request never exceeds the CDN's ~100MB body cap
-  /// (uploading several lossless tracks in one request used to fail); large files
-  /// are chunked individually. Returns aggregated {added, failed, duplicates,
-  /// rejected, results} where `results` maps each path to its [UploadFileResult].
-  ///
-  /// [onFileProgress] reports (path, bytesSent, fileSize) per file (within a
-  /// multipart batch the bytes are apportioned in file order); [onFileDone]
-  /// fires once per file with its final outcome.
-  Future<Map<String, dynamic>> uploadManyTracks(
-    List<String> paths, {
-    void Function(String path, int sent, int total)? onFileProgress,
-    void Function(String path, UploadFileResult result)? onFileDone,
-  }) async {
-    const batchBytes = 80 * 1024 * 1024;
-    const batchCount = 25;
-    var added = 0, failed = 0, duplicates = 0;
-    // Files the server refused as broken (no playable audio etc.): {name, reason}.
-    final rejected = <({String name, String reason})>[];
-    final results = <String, UploadFileResult>{};
-    void merge(Map<String, dynamic> r) {
-      added += (r['added'] ?? 0) as int;
-      failed += (r['failed'] ?? 0) as int;
-      duplicates += (r['duplicates'] ?? 0) as int;
-      for (final e in (r['rejected'] as List?) ?? const []) {
-        if (e is Map) {
-          rejected.add((name: '${e['name'] ?? ''}', reason: '${e['reason'] ?? 'Rejected'}'));
-        }
-      }
-    }
-
-    void done(String path, UploadFileResult r) {
-      results[path] = r;
-      onFileDone?.call(path, r);
-    }
-
-    // Work out each file's outcome from a response's name lists. Names are
-    // consumed as they're matched, so two files with the same name both resolve.
-    void resolve(List<String> batch, Map<String, dynamic> r) {
-      List<String> names(String k) => [for (final n in (r[k] as List?) ?? const []) '$n'];
-      final addedN = names('addedNames');
-      final dupN = names('duplicateNames');
-      final failedN = names('failedNames');
-      final rej = [
-        for (final e in (r['rejected'] as List?) ?? const [])
-          if (e is Map) (name: '${e['name'] ?? ''}', reason: '${e['reason'] ?? 'Rejected'}'),
+  /// Songs waiting in the caller's upload box.
+  Future<List<StagedItem>> stagedList() async => [
+        for (final e in await _get('/api/library/staged') as List)
+          StagedItem.fromJson((e as Map).cast<String, dynamic>()),
       ];
-      final noNames = addedN.isEmpty && dupN.isEmpty && failedN.isEmpty && rej.isEmpty;
-      for (final p in batch) {
-        final n = _baseName(p);
-        final ri = rej.indexWhere((e) => e.name == n);
-        if (ri >= 0) {
-          done(p, UploadFileResult(n, UploadStatus.rejected, rej.removeAt(ri).reason));
-          failedN.remove(n);
-        } else if (addedN.remove(n)) {
-          done(p, UploadFileResult(n, UploadStatus.added));
-        } else if (dupN.remove(n)) {
-          done(p, UploadFileResult(n, UploadStatus.duplicate));
-        } else if (failedN.remove(n)) {
-          done(p, UploadFileResult(n, UploadStatus.failed));
-        } else if (noNames && batch.length == 1) {
-          // A response without name lists (older server): go by the counts.
-          final s = ((r['added'] ?? 0) as int) > 0
-              ? UploadStatus.added
-              : ((r['duplicates'] ?? 0) as int) > 0
-                  ? UploadStatus.duplicate
-                  : UploadStatus.failed;
-          done(p, UploadFileResult(n, s));
-        } else {
-          done(p, UploadFileResult(n, UploadStatus.failed));
-        }
-      }
-    }
 
-    final sizes = <String, int>{};
-    for (final p in paths) {
-      try {
-        sizes[p] = await File(p).length();
-      } catch (_) {
-        sizes[p] = 0;
-      }
-    }
-    final small = paths.where((p) => sizes[p]! < chunkThreshold).toList();
-    final large = paths.where((p) => sizes[p]! >= chunkThreshold).toList();
-
-    // Greedy size-capped batches of small files.
-    final batches = <List<String>>[];
-    var cur = <String>[];
-    var curSize = 0;
-    for (final p in small) {
-      if (cur.isNotEmpty && (curSize + sizes[p]! > batchBytes || cur.length >= batchCount)) {
-        batches.add(cur);
-        cur = [];
-        curSize = 0;
-      }
-      cur.add(p);
-      curSize += sizes[p]!;
-    }
-    if (cur.isNotEmpty) batches.add(cur);
-
-    for (final batch in batches) {
-      final fileBytes = batch.fold<int>(0, (a, p) => a + sizes[p]!);
-      void progress(int sent, int total) {
-        if (onFileProgress == null || total <= 0) return;
-        // The multipart body is the files in order plus a little framing: scale
-        // the bytes sent to file bytes and hand each file its share.
-        final scaled = sent * fileBytes / total;
-        var start = 0;
-        for (final p in batch) {
-          final sz = sizes[p]!;
-          onFileProgress(p, (scaled - start).clamp(0, sz).round(), sz);
-          start += sz;
-        }
-      }
-
-      try {
-        final r = await uploadTracks(batch, onProgress: progress);
-        merge(r);
-        resolve(batch, r);
-      } catch (e) {
-        failed += batch.length;
-        for (final p in batch) {
-          done(p, UploadFileResult(_baseName(p), UploadStatus.failed, '$e'));
-        }
-      }
-    }
-    for (final p in large) {
-      try {
-        final r = await uploadTrackChunked(p,
-            onProgress: onFileProgress == null ? null : (s, t) => onFileProgress(p, s, t));
-        merge(r);
-        resolve([p], r);
-      } catch (e) {
-        failed += 1;
-        done(p, UploadFileResult(_baseName(p), UploadStatus.failed, '$e'));
-      }
-    }
-    return {
-      'added': added,
-      'failed': failed,
-      'duplicates': duplicates,
-      'rejected': rejected,
-      'results': results,
-    };
+  Future<StagedItem> stagedEdit(String id,
+      {String? title, String? artist, String? album, bool? liked}) async {
+    final j = await _send('PATCH', '/api/library/staged/$id', body: {
+      'title': ?title,
+      'artist': ?artist,
+      'album': ?album,
+      'liked': ?liked,
+    });
+    return StagedItem.fromJson((j as Map).cast<String, dynamic>());
   }
 
-  static String _baseName(String path) => path.split(RegExp(r'[\\/]')).last;
+  Future<StagedItem> stagedSetCover(String id, List<int> bytes, String filename) async {
+    final res = await _sendRaw(() {
+      final m = http.MultipartRequest('POST', _uri('/api/library/staged/$id/cover'));
+      m.headers.addAll(_authHeader);
+      m.files.add(http.MultipartFile.fromBytes('cover', bytes,
+          filename: filename, contentType: _imageType(filename)));
+      return m;
+    });
+    return StagedItem.fromJson((jsonDecode(res.body) as Map).cast<String, dynamic>());
+  }
+
+  static MediaType _imageType(String filename) {
+    final ext = filename.contains('.') ? filename.split('.').last.toLowerCase() : '';
+    return MediaType('image', switch (ext) { 'png' => 'png', 'webp' => 'webp', 'gif' => 'gif', _ => 'jpeg' });
+  }
+
+  /// The lyrics a staged song would get (looked up on first call).
+  Future<StagedLyrics> stagedLyrics(String id) async => StagedLyrics.fromJson(
+      (await _get('/api/library/staged/$id/lyrics') as Map).cast<String, dynamic>());
+
+  Future<void> stagedRemove(String id) => _send('DELETE', '/api/library/staged/$id');
+
+  Future<void> stagedRemoveAll() => _send('DELETE', '/api/library/staged');
+
+  /// Add staged songs to the library (all of them when [ids] is null).
+  Future<CommitResult> stagedCommit([List<String>? ids]) async {
+    final j = await _send('POST', '/api/library/staged/commit', body: {'ids': ?ids});
+    return CommitResult.fromJson((j as Map).cast<String, dynamic>());
+  }
+
+  /// Preview cover of a staged song. `v` (the item's coverVersion) busts caches.
+  String stagedCoverUrl(String id, int v) =>
+      '$baseUrl/api/library/staged/$id/cover?token=$_mediaQ&v=$v';
 
   // ---- Likes / Liked Songs ----
   Future<List<String>> likedIds() async =>
@@ -945,10 +889,14 @@ class Api {
 
   /// Long-poll a host's activity: resolves as soon as their playback changes past
   /// [since] (or after the server's ~25s hold). Used by listen-along for tight sync.
-  Future<HostActivity> userActivityPoll(String userId, int since) async {
+  Future<HostActivity> userActivityPoll(String userId, int since, {bool retry = true}) async {
+    final used = _access;
     final res = await http
         .get(_uri('/api/social/activity/$userId/poll?since=$since'), headers: _headers)
         .timeout(const Duration(seconds: 35));
+    if (res.statusCode == 401 && retry && await _refreshAfter401(used)) {
+      return userActivityPoll(userId, since, retry: false);
+    }
     if (res.statusCode >= 400) throw ApiException(_errorMessage(res), status: res.statusCode);
     return HostActivity.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
   }
@@ -1078,19 +1026,6 @@ class _CountingRequest extends http.BaseRequest {
     final body = m.finalize();
     return _CountingRequest(m.method, m.url, body, m.contentLength, onProgress,
         headers: m.headers);
-  }
-
-  /// Send [bytes] in 64KB slices so progress moves smoothly.
-  factory _CountingRequest.bytes(String method, Uri url, List<int> bytes,
-      Map<String, String> headers, void Function(int sent, int total)? onProgress) {
-    const slice = 64 * 1024;
-    Stream<List<int>> slices() async* {
-      for (var i = 0; i < bytes.length; i += slice) {
-        yield bytes.sublist(i, i + slice > bytes.length ? bytes.length : i + slice);
-      }
-    }
-
-    return _CountingRequest(method, url, slices(), bytes.length, onProgress, headers: headers);
   }
 
   @override

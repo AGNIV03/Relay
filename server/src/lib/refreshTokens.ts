@@ -108,6 +108,20 @@ async function revokeFamilyOf(id: string) {
   if (row) await revokeFamily(row.familyId);
 }
 
+/**
+ * "Sign out" on one device: revoke the session (token family) a refresh token
+ * belongs to, so a copy of it can't be used later. Unknown or already-dead
+ * tokens are ignored. `jti` is the verified token's id.
+ */
+export async function revokeSession(jti: string | undefined, userId: string): Promise<void> {
+  if (!jti) return;
+  const row = await prisma.refreshToken.findUnique({
+    where: { id: jti },
+    select: { familyId: true, userId: true },
+  });
+  if (row && row.userId === userId) await revokeFamily(row.familyId);
+}
+
 /** Revoke every refresh token a user holds (password change / sign out everywhere). */
 export async function revokeAllRefreshTokens(userId: string): Promise<void> {
   await prisma.refreshToken.updateMany({

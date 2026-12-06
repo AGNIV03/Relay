@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemNavigator;
+import 'package:material_ui/material_ui.dart';
 import '../app_icons.dart';
 import 'package:provider/provider.dart';
 import '../player.dart';
@@ -67,7 +68,13 @@ class _RootScreenState extends State<_MobileRoot> {
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         final nav = _navKeys[_index].currentState;
-        if (nav != null && nav.canPop()) nav.pop();
+        if (nav != null && nav.canPop()) {
+          nav.pop();
+        } else if (_index != 0) {
+          setState(() => _index = 0); // back from another tab's root: go Home
+        } else {
+          SystemNavigator.pop(); // back on Home: leave the app (music keeps playing)
+        }
       },
       child: Scaffold(
         body: IndexedStack(

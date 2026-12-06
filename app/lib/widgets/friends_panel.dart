@@ -1,11 +1,12 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../api.dart';
 import '../app_icons.dart';
 import '../models.dart';
 import '../player.dart';
 import '../theme.dart';
+import 'app_lifecycle.dart';
 import 'user_profile_dialog.dart';
 
 /// A live list of all other users: avatar (green ring when online), what they're
@@ -25,7 +26,9 @@ class _FriendsListState extends State<FriendsList> {
   void initState() {
     super.initState();
     _load();
-    _timer = Timer.periodic(const Duration(seconds: 10), (_) => _load());
+    _timer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (appInForeground) _load();
+    });
   }
 
   String _friendsSig = '';

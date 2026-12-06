@@ -203,3 +203,17 @@ describe("matchEntries", () => {
     );
   });
 });
+
+describe("pathological input", () => {
+  it("splits and normalises a multi-megabyte line quickly (no regex blow-up)", async () => {
+    const { splitArtistTitle, normTitle, MAX_LINE } = await import("../src/services/playlistImport.js");
+    const spaces = "a" + " ".repeat(2_000_000) + "b";
+    const brackets = "(".repeat(2_000_000);
+    const t0 = Date.now();
+    const r = splitArtistTitle(spaces);
+    normTitle(brackets);
+    normTitle(spaces);
+    assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+    assert.ok(r.title.length <= MAX_LINE);
+  });
+});

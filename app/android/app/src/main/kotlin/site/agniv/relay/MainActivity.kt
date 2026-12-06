@@ -3,22 +3,26 @@ package site.agniv.relay
 import android.app.SearchManager
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Color
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.provider.MediaStore
 import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.session.MediaControllerCompat
 import android.util.Log
-import androidx.core.view.WindowCompat
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import com.ryanheise.audioservice.AudioService
-import com.ryanheise.audioservice.AudioServiceActivity
+import com.ryanheise.audioservice.AudioServiceFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 // just_audio_background / audio_service requires the host Activity to extend
-// AudioServiceActivity (not the default FlutterActivity) so it provides the
-// correct FlutterEngine. Using FlutterActivity crashes JustAudioBackground.init().
-class MainActivity : AudioServiceActivity() {
+// one of its own activities (not the default FlutterActivity) so it provides
+// the correct FlutterEngine; anything else crashes JustAudioBackground.init().
+// The Fragment flavour is used because it is a ComponentActivity, which is what
+// enableEdgeToEdge() needs.
+class MainActivity : AudioServiceFragmentActivity() {
     private var browser: MediaBrowserCompat? = null
     private var multicastLock: WifiManager.MulticastLock? = null
 
@@ -54,10 +58,14 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Edge-to-edge on every Android version, not just 15+ (where targetSdk 35+
-        // forces it): draw behind the status and navigation bars, which the theme
-        // makes transparent. Flutter's Scaffold / SafeArea already pad for the
-        // system insets, so the layout matches what Android 15+ users see.
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+        // forces it): draw behind transparent status and navigation bars, and into
+        // the display cutout. Must run before super.onCreate. The app is always
+        // dark, so both bars get light icons whatever the system theme. Flutter's
+        // Scaffold / SafeArea pad for the insets.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
         super.onCreate(savedInstanceState)
         handleIntent(intent)
     }
@@ -80,7 +88,6 @@ class MainActivity : AudioServiceActivity() {
         // same extra key. Fall back to intent's own query extra just in case.
         val query = intent.getStringExtra(SearchManager.QUERY) ?: ""
         val extras = intent.extras ?: Bundle()
-        Log.i("RelayAA", "MEDIA_PLAY_FROM_SEARCH launch query='$query'")
         playFromSearch(query, extras)
     }
 
@@ -110,7 +117,6 @@ class MainActivity : AudioServiceActivity() {
         try {
             val controller = MediaControllerCompat(this, b.sessionToken)
             controller.transportControls.playFromSearch(query, extras)
-            Log.i("RelayAA", "playFromSearch dispatched to session")
         } catch (e: Exception) {
             Log.e("RelayAA", "playFromSearch dispatch failed: $e")
         }

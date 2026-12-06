@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { api, tokens, ApiError } from "@/lib/api";
+import { api, tokens, ApiError, ensureMediaToken, signOut } from "@/lib/api";
 import type { User } from "@/lib/types";
 
 interface AuthState {
@@ -21,7 +21,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (async () => {
       if (tokens.access) {
         try {
-          setUser(await api.get<User>("/api/auth/me"));
+          const me = await api.get<User>("/api/auth/me");
+          // Have the media token before anything renders a cover or plays, so
+          // media URLs never need to fall back to the access token.
+          await ensureMediaToken();
+          setUser(me);
         } catch (e) {
           // Only a definite "no such session/user" drops the tokens. A network
           // error or a 5xx (server restarting) must not sign the user out.
@@ -37,14 +41,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       "/api/auth/login",
       { username, password },
     );
-    tokens.set(data.accessToken, data.refreshToken);
+    await tokens.set(data.accessToken, data.refreshToken);
     setUser(data.user);
   }
 
   function logout() {
-    tokens.clear();
-    setUser(null);
-    window.location.href = "/login";
+    void signOut().finally(() => {
+      setUser(null);
+      window.location.href = "/login";
+    });
   }
 
   return (

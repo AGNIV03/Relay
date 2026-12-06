@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#0A0A0B</color>
+    <!-- The app's background (kBg in lib/theme.dart): used for the window while
+         Flutter starts, so there is no white flash before the first frame. -->
+    <color name="relay_bg">#0A0A0B</color>
 </resources>

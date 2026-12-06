@@ -14,6 +14,15 @@ import 'settings.dart';
 /// the partial file is kept and the track goes back to the head of the queue.
 class _PausedForWifi implements Exception {}
 
+/// The server answered that this track can't be downloaded (deleted, or not
+/// allowed): retrying won't help.
+class _PermanentFailure implements Exception {
+  final int status;
+  _PermanentFailure(this.status);
+  @override
+  String toString() => 'Download failed (HTTP $status)';
+}
+
 /// A downloaded playlist, reconstructed from local metadata for offline use.
 class OfflinePlaylist {
   final String id;
@@ -123,9 +132,9 @@ class DownloadManager extends ChangeNotifier {
   Future<void> init() async {
     if (!supported) return;
     await _watchConnectivity();
-    _dir = await getApplicationDocumentsDirectory();
     final p = await SharedPreferences.getInstance();
     final saved = p.getStringList(_kFiles) ?? [];
+    _dir = await _resolveDir(p, saved);
     for (final id in saved) {
       if (await File(_pathFor(id)).exists()) _downloaded.add(id);
     }
@@ -152,7 +161,10 @@ class DownloadManager extends ChangeNotifier {
         }
       } catch (_) {}
     }
-    _meta.removeWhere((k, _) => !_downloaded.contains(k)); // keep only live downloads
+    // Keep live downloads, plus tracks still wanted but not fetched yet (the
+    // app closed mid-queue): those are queued again below.
+    _meta.removeWhere(
+        (k, _) => !_downloaded.contains(k) && !(_sources[k]?.isNotEmpty ?? false));
     // Restore downloaded-playlist metadata.
     final rawPl = p.getString(_kPlaylists);
     if (rawPl != null) {
@@ -172,7 +184,69 @@ class DownloadManager extends ChangeNotifier {
     // Songs downloaded before lyrics were saved alongside the audio have no
     // lyrics file, so they'd show none offline. Fill them in once we're online
     // (delayed so sign-in/token refresh has finished; failures retry next launch).
-    unawaited(Future.delayed(const Duration(seconds: 8), backfillLyrics));
+    unawaited(Future.delayed(const Duration(seconds: 8), () {
+      _resumeUnfinished();
+      return backfillLyrics();
+    }));
+  }
+
+  /// Queue again whatever was still waiting (or half fetched) when the app last
+  /// closed. The queue itself lives in memory; the sources and metadata saved
+  /// for each wanted track are enough to rebuild it.
+  void _resumeUnfinished() {
+    if (!api.isLoggedIn) return;
+    for (final e in _sources.entries.toList()) {
+      if (e.value.isEmpty || _downloaded.contains(e.key)) continue;
+      final j = _meta[e.key];
+      if (j == null) continue;
+      try {
+        _enqueue(Track.fromJson(j));
+      } catch (_) {}
+    }
+  }
+
+  static const _kDirV2 = 'downloads_dir_v2';
+
+  /// Where downloads live. On desktop the documents directory is the user's own
+  /// Documents folder (often synced to OneDrive), so downloads go to a private
+  /// folder under the app-support directory instead; files from older versions
+  /// are moved across once. Android keeps the app-private documents directory
+  /// (CoverFileProvider serves Android Auto artwork from it).
+  Future<Directory> _resolveDir(SharedPreferences p, List<String> savedIds) async {
+    final docs = await getApplicationDocumentsDirectory();
+    if (!(Platform.isWindows || Platform.isLinux || Platform.isMacOS)) return docs;
+    final support = await getApplicationSupportDirectory();
+    final dir = Directory('${support.path}/downloads');
+    await dir.create(recursive: true);
+    if (p.getBool(_kDirV2) ?? false) return dir;
+    // Move only files we know are ours: the ones the saved index names.
+    final ids = <String>{...savedIds};
+    try {
+      final raw = p.getString(_kSources);
+      if (raw != null) ids.addAll((jsonDecode(raw) as Map<String, dynamic>).keys);
+    } catch (_) {}
+    for (final id in ids) {
+      for (final name in [
+        'stream_$id.audio',
+        'stream_$id.audio.part',
+        'stream_cover_$id.jpg',
+        'stream_lyrics_$id.json',
+      ]) {
+        final from = File('${docs.path}/$name');
+        final to = File('${dir.path}/$name');
+        try {
+          if (!await from.exists() || await to.exists()) continue;
+          try {
+            await from.rename(to.path);
+          } on FileSystemException {
+            await from.copy(to.path); // another drive
+            await from.delete();
+          }
+        } catch (_) {}
+      }
+    }
+    await p.setBool(_kDirV2, true);
+    return dir;
   }
 
   bool _backfilling = false;
@@ -222,9 +296,15 @@ class DownloadManager extends ChangeNotifier {
   /// Local cover-art path if it was saved with the download, else null.
   String? localCoverPath(String id) {
     if (!supported || _dir == null) return null;
+    // Every cover on screen asks this on every build: only downloaded tracks
+    // have a saved cover, and whether its file exists is remembered, so
+    // scrolling a list does no disk access.
+    if (!_downloaded.contains(id)) return null;
     final p = _coverPathFor(id);
-    return File(p).existsSync() ? p : null;
+    return (_coverOnDisk[id] ??= File(p).existsSync()) ? p : null;
   }
+
+  final Map<String, bool> _coverOnDisk = {}; // trackId -> its cover file exists
 
   /// Locally-saved lyrics for a downloaded track, else null (offline lyrics).
   Lyrics? localLyrics(String id) {
@@ -323,6 +403,12 @@ class DownloadManager extends ChangeNotifier {
             _pending.insert(0, t);
             _queuedIds.add(t.id);
           }
+        } on _PermanentFailure catch (e) {
+          // Gone from the server (or not allowed): forget it instead of trying
+          // again on every launch.
+          debugPrint('download dropped for ${t.id}: $e');
+          _sources.remove(t.id);
+          await _gc(t.id);
         } catch (e) {
           // Keep the recorded source so the user can retry later (re-tapping the
           // button re-enqueues it). The file is left as a .part for resume.
@@ -378,7 +464,9 @@ class DownloadManager extends ChangeNotifier {
           _activeTotal = len > 0 ? _activeReceived + len : 0;
           final sink = part.openWrite(mode: append ? FileMode.append : FileMode.write);
           try {
-            await for (final chunk in resp.stream) {
+            // A connection that goes silent counts as a failure (then resumes),
+            // or one stalled download would block the whole queue for good.
+            await for (final chunk in resp.stream.timeout(const Duration(seconds: 45))) {
               sink.add(chunk);
               _activeReceived += chunk.length;
               if (wifiBlocked) throw _PausedForWifi();
@@ -393,6 +481,9 @@ class DownloadManager extends ChangeNotifier {
             await sink.flush();
             await sink.close();
           }
+        } else if (resp.statusCode == 403 || resp.statusCode == 404 || resp.statusCode == 410) {
+          await resp.stream.drain<void>().catchError((_) {});
+          throw _PermanentFailure(resp.statusCode);
         } else {
           throw ApiException('Download failed (HTTP ${resp.statusCode})');
         }
@@ -402,6 +493,8 @@ class DownloadManager extends ChangeNotifier {
         return;
       } on _PausedForWifi {
         rethrow; // not a failure: no retry, the .part stays for resume
+      } on _PermanentFailure {
+        rethrow;
       } catch (e) {
         if (attempt >= maxAttempts) rethrow;
         if (wifiBlocked) throw _PausedForWifi();
@@ -418,11 +511,16 @@ class DownloadManager extends ChangeNotifier {
     try {
       final f = File(_coverPathFor(track.id));
       if (await f.exists()) return;
-      final res = await http.get(Uri.parse(api.trackCoverUrl(track.id)));
+      final res = await http
+          .get(Uri.parse(api.trackCoverUrl(track.id)))
+          .timeout(const Duration(seconds: 20));
       if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
         await f.writeAsBytes(res.bodyBytes);
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _coverOnDisk.remove(track.id); // look again next time it's asked for
+    }
   }
 
   /// Save lyrics locally so they show in offline mode. Best-effort: a track
@@ -450,10 +548,15 @@ class DownloadManager extends ChangeNotifier {
       _coverPathFor(trackId),
       _lyricsPathFor(trackId),
     ]) {
-      final f = File(p);
-      if (await f.exists()) await f.delete();
+      // Best-effort: on Windows a file that is playing right now can't be
+      // deleted. It is no longer indexed, so it just stops being listed.
+      try {
+        final f = File(p);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
     }
     _downloaded.remove(trackId);
+    _coverOnDisk.remove(trackId);
     _sources.remove(trackId);
     _meta.remove(trackId);
   }
@@ -571,6 +674,7 @@ class DownloadManager extends ChangeNotifier {
     _playlists.clear();
     _meta.clear();
     _downloaded.clear();
+    _coverOnDisk.clear();
     try {
       await for (final f in _ownFiles()) {
         // The active download's .part may be open; it's swept on next launch.

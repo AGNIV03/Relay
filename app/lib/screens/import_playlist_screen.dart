@@ -1,7 +1,6 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../api.dart';
 import '../app_icons.dart';
@@ -40,16 +39,13 @@ class _ImportPlaylistScreenState extends State<ImportPlaylistScreen> {
   }
 
   Future<void> _pickM3u() async {
-    final res = await FilePicker.platform.pickFiles(
+    final f = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: ['m3u', 'm3u8', 'txt'],
-      withData: true,
     );
-    final f = res?.files.singleOrNull;
     if (f == null) return;
     try {
-      final bytes = f.bytes ?? (f.path != null ? await File(f.path!).readAsBytes() : null);
-      if (bytes == null) throw 'No file data';
+      final bytes = await f.readAsBytes();
       final content = utf8.decode(bytes, allowMalformed: true);
       setState(() {
         _m3uName = f.name;

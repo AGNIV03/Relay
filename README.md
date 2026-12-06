@@ -46,9 +46,14 @@ relay/
 - Gapless-ish queue, repeat (off/all/one), shuffle, seek with a squiggly progress bar.
 - Direct streaming with HTTP **Range** (seeking) + on-the-fly ffmpeg transcoding (`?format=…&bitrate=…`).
 - Lyrics with **line-by-line translations** (fetched + stored at upload, shown synced, saved with downloads for offline).
-- In-app uploads (MP3/FLAC, content-sniffed) including chunked uploads for files over the CDN body cap.
-  Every new file is decoded once at ingest; truncated/corrupt files with no playable audio are rejected,
-  and exact duplicates are caught by content hash (SHA-256) on every ingest path.
+- An **upload box** on every client (browse for files, or drag and drop on the web and Windows
+  apps). Any signed-in user can upload. Files are checked first and nothing joins the library
+  until you press Add: review each song, fix its title, artist, album or cover, preview its
+  lyrics, like it or remove it. Songs left in the box are deleted after 24 hours.
+- Uploads are content-sniffed (MP3, FLAC, M4A, AAC, OGG, Opus, WAV), with chunked uploads for
+  files over the CDN body cap. Every new file is decoded once at ingest; truncated/corrupt files
+  with no playable audio are rejected, and exact duplicates are caught by content hash (SHA-256)
+  on every ingest path.
 - Optional **auto-tagging** (set `ACOUSTID_API_KEY`): AcoustID fingerprint lookup + MusicBrainz metadata
   fill in missing or placeholder tags (never overwrites real ones, never modifies files).
 
@@ -68,7 +73,8 @@ relay/
 - **Volume normalization** (EBU R128, measured at ingest; attenuation only) and **crossfade**
   (0 to 12 s, a true overlap on every client).
 - **Chromecast** from the Android, Windows and web apps (Default Media Receiver; no extra setup).
-- **Scrobbling** to Last.fm and ListenBrainz, per user.
+- **Scrobbling** to ListenBrainz, per user, or to a self-hosted server that speaks the
+  ListenBrainz API such as Koito or Maloja (see [Scrobbling](#scrobbling)).
 - **Playlist import** from M3U files, pasted lists or Spotify links; drag-to-reorder and
   multi-select in playlists.
 - **Rewind**: a yearly listening recap with a shareable card.
@@ -93,7 +99,7 @@ position to "now" on arrival (covering download latency and track load time).
 services about the *music* (never about users): LRCLIB and Musixmatch for lyrics (artist, title,
 album, length), Google Translate for lyric translations (the lyric text), and, only if
 `ACOUSTID_API_KEY` is set, AcoustID/MusicBrainz for auto-tagging (an audio fingerprint + length).
-Scrobbling (Last.fm / ListenBrainz) and Spotify playlist import only run for users who turn them on.
+Scrobbling (ListenBrainz or a compatible server the user picks) and Spotify playlist import only run for users who turn them on.
 The Musixmatch and Google Translate endpoints are unofficial and can stop working at any time;
 lyrics then fall back to LRCLIB, and translations are skipped.
 
@@ -153,9 +159,13 @@ mixed content). `prisma migrate deploy` runs automatically on server start.
 - **Robustness** — rejected async handlers return 500 instead of hanging; orphaned ffmpeg
   transcodes are killed on client disconnect.
 
-**Recommended further hardening** (not enabled by default to avoid volume-permission churn):
-run the `server`/`web` containers as a non-root user, and enable a host firewall (`ufw`) as
-defense-in-depth.
+- **Containers**: the web container runs as the unprivileged `node` user. The server container
+  starts as root only to fix volume ownership and then drops to `node` for the app itself. Neither
+  runtime image ships a package manager (npm, npx, corepack and yarn are removed).
+- **Outbound requests to user-supplied URLs** (a custom scrobbling server): these refuse redirects and,
+  for non-admins, any address that is not on the public internet.
+
+**Recommended further hardening**: enable a host firewall (`ufw`) as defense-in-depth.
 
 ## Configuration (`.env`)
 
@@ -169,6 +179,54 @@ defense-in-depth.
 | `CORS_ORIGINS` | Comma-separated browser origins allowed cross-origin (e.g. your domain). |
 | `NEXT_PUBLIC_API_URL` | Public origin the apps/browser use (your domain in prod). |
 
+## Scrobbling
+
+Scrobbling needs no server configuration and no API key. Each user sets it up for themselves:
+
+1. Create a free account at [listenbrainz.org](https://listenbrainz.org) and copy the user token
+   from its settings page.
+2. In Relay open Settings, then Scrobbling, paste the token and connect.
+
+Relay then sends "now playing" when a song starts and a listen once half of it (or four minutes)
+has played. It is sent by the server, so it works the same from every client.
+
+To use a self-hosted server that speaks the ListenBrainz API (Koito and Maloja both do), tick
+"Use my own ListenBrainz-compatible server" and enter its API address together with the token
+that server gave you. The address must be a plain `http://` or `https://` URL. Because the Relay
+server makes these requests itself, only an admin may enter a private or local address (a Koito
+on the same machine or LAN, for example). Other users can only use servers on the public internet.
+
+Last.fm is no longer supported: its API keys need a paid subscription since December 2026.
+
+## Upgrading
+
+Back up before any upgrade: `docker compose exec postgres pg_dumpall -U "$POSTGRES_USER" > backup.sql`.
+
+**From 1.0.x to 1.1.** The bundled database moves from Postgres 17 to Postgres 19. Postgres
+cannot open another major version's data folder, so the new `docker-compose.yml` uses a new
+volume (`pgdata19`) and your old one (`pgdata`) is left untouched. Move your data across once:
+
+```bash
+# 1. With the OLD version still running: dump everything, then stop the stack.
+docker compose exec -T postgres pg_dumpall -U "$POSTGRES_USER" > relay-backup.sql
+docker compose down
+
+# 2. Update the code (git pull), then start only the new, empty database.
+docker compose up -d postgres
+
+# 3. Restore the dump, then start the rest.
+docker compose exec -T postgres psql -U "$POSTGRES_USER" -d postgres < relay-backup.sql
+docker compose up -d --build
+```
+
+(`$POSTGRES_USER` is the value from your `.env`. The restore prints two harmless "already exists"
+errors, for the role and the database that the new container created itself.) If you start the whole stack before restoring,
+the server creates a fresh empty library: stop it, run `docker compose down`, remove the new
+volume with `docker volume rm <project>_pgdata19` and start again from step 2. Once you are happy
+with the upgrade you can delete the old `<project>_pgdata` volume.
+
+`LASTFM_API_KEY` and `LASTFM_API_SECRET` are no longer read and can be removed from `.env`.
+
 ## API cheat sheet
 
 ```
@@ -178,6 +236,7 @@ POST /api/auth/media-token      -> { token, expiresAt }  7-day token for ?token=
 GET  /api/auth/invite/:code     -> { valid, role? }  (doesn't use the code)
 POST /api/auth/register         { code, username, password } -> { accessToken, refreshToken, user }
 POST /api/auth/change-password  { currentPassword, newPassword } -> { ok, accessToken, refreshToken, user }  (revokes other sessions)
+POST /api/auth/logout           { refreshToken }  sign out of this device (revokes that session; no access token needed) -> 204
 POST /api/auth/logout-all       sign out of all devices (revokes every token) -> 204
 GET  /api/auth/me
 
@@ -186,9 +245,22 @@ GET  /api/library/tracks?q=&limit=&offset=
 GET  /api/library/tracks/by-ids?ids=a,b,c
 PATCH /api/library/tracks/:id                    { title?, artist?, album?, year?, genre?, trackNo?, discNo? }  edit metadata, DB only (ADMIN or uploader)
 GET  /api/library/tracks/:id/lyrics
-POST /api/library/upload                         multipart  (chunked: /upload/chunk + /upload/finalize)
+GET  /api/library/staged                         the caller's upload box -> StagedItem[]  (private per user, kept 24 h)
+POST /api/library/staged                         multipart "files" (max 20)  check + stage
+                                                 -> { staged, duplicateNames, failedNames, rejected: [{name, reason}] }
+POST /api/library/staged/finalize                { uploadId, filename, size? }  stage a file sent with /upload/chunk
+PATCH /api/library/staged/:id                    { title?, artist?, album?, year?, liked? } -> StagedItem
+POST /api/library/staged/:id/cover               multipart "cover" (image, max 8 MB) -> StagedItem
+GET  /api/library/staged/:id/cover               preview cover (takes ?token= like the other cover routes)
+GET  /api/library/staged/:id/lyrics              -> { plain, synced, checked }  the lyrics the song would get
+DELETE /api/library/staged/:id                   remove one song from the box -> 204
+DELETE /api/library/staged                       empty the box -> 204
+POST /api/library/staged/commit                  { ids? }  add to the library (all when ids is omitted)
+                                                 -> { added, duplicates, failed, addedNames, duplicateNames, failedNames, results }
+POST /api/library/upload                         multipart, adds straight to the library (legacy, kept for older app builds;
+                                                 chunked: /upload/chunk + /upload/finalize)
 POST /api/library/scrobble                       { trackId, playlistId? }  play started (records history, "now playing")
-POST /api/library/scrobble/complete              { trackId, startedAt }  finished listen -> ListenBrainz / Last.fm
+POST /api/library/scrobble/complete              { trackId, startedAt }  finished listen -> ListenBrainz
 GET  /api/library/recently-played | /most-played
 GET  /api/library/radio?seed=&exclude=a,b&limit=20  autoplay / radio -> Track[]
 POST /api/library/tracks/bulk-delete             { ids } -> { deleted, forbidden }
@@ -221,11 +293,10 @@ GET  /api/social/privacy | PATCH                   shareActivity / allowListenAl
 GET  /api/chorus | /chorus/poll?since=             collaborative session (long-poll)
 POST /api/chorus/{start,stop,leave,mode,join,approve,deny,remove,state,command}
 
-GET  /api/scrobbling                              -> { listenbrainz: {connected, username}, lastfm: {connected, username, available} }
-POST/DELETE /api/scrobbling/listenbrainz          { token }
-POST /api/scrobbling/lastfm/start                 -> { authUrl, token }  then approve in a browser
-POST /api/scrobbling/lastfm/complete              { token }
-DELETE /api/scrobbling/lastfm
+GET  /api/scrobbling                              -> { listenbrainz: {connected, username, url, defaultUrl} }
+POST /api/scrobbling/listenbrainz                 { token, url? }  url = API base of a compatible server (omit for
+                                                  listenbrainz.org; a private address is accepted from admins only)
+DELETE /api/scrobbling/listenbrainz               disconnect
 
 GET/POST        /api/admin/users | /admin/scan    (ADMIN)
 GET             /api/admin/stats                   (ADMIN)

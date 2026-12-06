@@ -1,14 +1,14 @@
 import 'dart:io' show Platform, Process;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:url_launcher/url_launcher.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../api.dart';
 import '../downloads.dart';
 import '../feature_models.dart';
 import '../settings.dart';
 import '../theme.dart';
+import 'about_screen.dart';
 import 'profile_screen.dart' show showPrivacySheet, signOutEverywhere;
 
 const _red = Color(0xFFEF4444);
@@ -49,7 +49,7 @@ Future<bool> openInBrowser(String url) async {
   return false;
 }
 
-/// App settings: playback, downloads, scrobbling and account. Reached from
+/// App settings: playback, downloads, scrobbling, account and help. Reached from
 /// Profile (mobile tab and the desktop profile page).
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -129,6 +129,17 @@ class SettingsScreen extends StatelessWidget {
                   title: const Text('Sign out of all devices',
                       style: TextStyle(color: _red, fontWeight: FontWeight.w500)),
                   onTap: () => signOutEverywhere(context),
+                ),
+              ]),
+              const _Header('About'),
+              _Card(children: [
+                ListTile(
+                  leading: const Icon(Icons.help_outline, size: 20),
+                  title: const Text('Help and about'),
+                  subtitle: const Text('Setup help, report a problem, privacy, licenses'),
+                  trailing: const Icon(Icons.chevron_right, size: 20, color: kMuted),
+                  onTap: () => Navigator.of(context)
+                      .push(MaterialPageRoute(builder: (_) => const AboutScreen())),
                 ),
               ]),
             ],
@@ -237,7 +248,8 @@ class _StorageTileState extends State<_StorageTile> {
   }
 }
 
-/// ListenBrainz (paste a token) and Last.fm (approve in a browser) accounts.
+/// The ListenBrainz account (paste a user token), optionally on a self-hosted
+/// server that speaks the same API.
 class _ScrobblingCard extends StatefulWidget {
   const _ScrobblingCard();
   @override
@@ -283,157 +295,9 @@ class _ScrobblingCardState extends State<_ScrobblingCard> {
   }
 
   Future<void> _connectListenBrainz() async {
-    final api = context.read<Api>();
-    final token = TextEditingController();
     final result = await showDialog<ScrobblingStatus>(
       context: context,
-      builder: (ctx) {
-        String? error;
-        var saving = false;
-        return StatefulBuilder(
-          builder: (ctx, setLocal) => AlertDialog(
-            backgroundColor: kPanel,
-            title: const Text('Connect ListenBrainz'),
-            content: Column(mainAxisSize: MainAxisSize.min, children: [
-              const Text(
-                'Paste your user token from listenbrainz.org, under Settings. '
-                'Your plays will be sent to your ListenBrainz profile.',
-                style: TextStyle(color: kMuted, fontSize: 13),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: token,
-                autofocus: true,
-                decoration: const InputDecoration(labelText: 'User token'),
-              ),
-              if (error != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(error!, style: const TextStyle(color: _red, fontSize: 13)),
-                ),
-            ]),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-              TextButton(
-                onPressed: saving
-                    ? null
-                    : () async {
-                        if (token.text.trim().isEmpty) return;
-                        setLocal(() {
-                          saving = true;
-                          error = null;
-                        });
-                        try {
-                          final s = await api.connectListenBrainz(token.text);
-                          if (ctx.mounted) Navigator.pop(ctx, s);
-                        } catch (e) {
-                          setLocal(() {
-                            saving = false;
-                            error = '$e';
-                          });
-                        }
-                      },
-                child: Text(saving ? 'Checking…' : 'Connect'),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-    if (result != null && mounted) setState(() => _status = result);
-  }
-
-  Future<void> _connectLastfm() async {
-    final api = context.read<Api>();
-    final messenger = ScaffoldMessenger.of(context);
-    ({String authUrl, String token}) start;
-    setState(() => _busy = true);
-    try {
-      start = await api.startLastfm();
-    } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text("Couldn't start Last.fm sign-in: $e")));
-      return;
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-    if (!mounted) return;
-    final opened = await openInBrowser(start.authUrl);
-    if (!mounted) return;
-    final result = await showDialog<ScrobblingStatus>(
-      context: context,
-      builder: (ctx) {
-        String? error;
-        var checking = false;
-        return StatefulBuilder(
-          builder: (ctx, setLocal) => AlertDialog(
-            backgroundColor: kPanel,
-            title: const Text('Connect Last.fm'),
-            content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(
-                opened
-                    ? 'Approve Relay in the browser window that just opened, then come back here.'
-                    : 'Open this link in a browser, approve Relay, then come back here.',
-                style: const TextStyle(color: kMuted, fontSize: 13),
-              ),
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: kPanel2,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: kBorder),
-                ),
-                child: SelectableText(start.authUrl, style: const TextStyle(fontSize: 12)),
-              ),
-              const SizedBox(height: 6),
-              Row(children: [
-                TextButton.icon(
-                  icon: const Icon(Icons.copy, size: 16),
-                  label: const Text('Copy link'),
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: start.authUrl));
-                    messenger.showSnackBar(const SnackBar(
-                        content: Text('Link copied'), duration: Duration(seconds: 1)));
-                  },
-                ),
-                if (!kIsWeb && !Platform.isAndroid && !Platform.isIOS)
-                  TextButton.icon(
-                    icon: const Icon(Icons.open_in_new, size: 16),
-                    label: const Text('Open again'),
-                    onPressed: () => openInBrowser(start.authUrl),
-                  ),
-              ]),
-              if (error != null)
-                Text(error!, style: const TextStyle(color: _red, fontSize: 13)),
-            ]),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-              FilledButton(
-                onPressed: checking
-                    ? null
-                    : () async {
-                        setLocal(() {
-                          checking = true;
-                          error = null;
-                        });
-                        try {
-                          final s = await api.completeLastfm(start.token);
-                          if (ctx.mounted) Navigator.pop(ctx, s);
-                        } catch (e) {
-                          setLocal(() {
-                            checking = false;
-                            error = e is ApiException && e.status == 400
-                                ? "Last.fm hasn't confirmed yet. Approve it in the browser, then try again."
-                                : '$e';
-                          });
-                        }
-                      },
-                child: Text(checking ? 'Checking…' : "I've approved it"),
-              ),
-            ],
-          ),
-        );
-      },
+      builder: (_) => _ListenBrainzDialog(api: context.read<Api>()),
     );
     if (result != null && mounted) setState(() => _status = result);
   }
@@ -452,13 +316,15 @@ class _ScrobblingCardState extends State<_ScrobblingCard> {
         ),
       ]);
     }
+    final host = s.listenBrainzUrl == null ? null : Uri.tryParse(s.listenBrainzUrl!)?.host;
+    final where = host == null || host.isEmpty ? '' : ' on $host';
     return _Card(children: [
       ListTile(
         leading: const Icon(Icons.graphic_eq, size: 20),
         title: const Text('ListenBrainz'),
         subtitle: Text(s.listenBrainzConnected
-            ? 'Connected${s.listenBrainzUser != null ? ' as ${s.listenBrainzUser}' : ''}'
-            : 'Send your plays to ListenBrainz'),
+            ? 'Connected${s.listenBrainzUser != null ? ' as ${s.listenBrainzUser}' : ''}$where'
+            : 'Keep a record of what you play. Free, and works with self-hosted servers.'),
         trailing: s.listenBrainzConnected
             ? TextButton(
                 onPressed: _busy ? null : () => _run(api.disconnectListenBrainz),
@@ -469,23 +335,110 @@ class _ScrobblingCardState extends State<_ScrobblingCard> {
                 child: const Text('Connect'),
               ),
       ),
-      if (s.lastfmAvailable || s.lastfmConnected)
-        ListTile(
-          leading: const Icon(Icons.radio, size: 20),
-          title: const Text('Last.fm'),
-          subtitle: Text(s.lastfmConnected
-              ? 'Connected${s.lastfmUser != null ? ' as ${s.lastfmUser}' : ''}'
-              : 'Scrobble your plays to Last.fm'),
-          trailing: s.lastfmConnected
-              ? TextButton(
-                  onPressed: _busy ? null : () => _run(api.disconnectLastfm),
-                  child: const Text('Disconnect', style: TextStyle(color: _red)),
-                )
-              : TextButton(
-                  onPressed: _busy ? null : _connectLastfm,
-                  child: const Text('Connect'),
-                ),
-        ),
     ]);
+  }
+}
+
+class _ListenBrainzDialog extends StatefulWidget {
+  final Api api;
+  const _ListenBrainzDialog({required this.api});
+  @override
+  State<_ListenBrainzDialog> createState() => _ListenBrainzDialogState();
+}
+
+class _ListenBrainzDialogState extends State<_ListenBrainzDialog> {
+  final _token = TextEditingController();
+  final _url = TextEditingController();
+  bool _custom = false;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _token.dispose();
+    _url.dispose();
+    super.dispose();
+  }
+
+  Future<void> _connect() async {
+    if (_saving || _token.text.trim().isEmpty) return;
+    if (_custom && _url.text.trim().isEmpty) {
+      setState(() => _error = "Enter your server's address, or turn the option off");
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final s = await widget.api
+          .connectListenBrainz(_token.text, url: _custom ? _url.text : null);
+      if (mounted) Navigator.pop(context, s);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = '$e';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: kPanel,
+      title: const Text('Connect ListenBrainz'),
+      content: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(
+            _custom
+                ? 'Paste the token (API key) from your own server. Your plays will be sent there.'
+                : 'Paste your user token from listenbrainz.org, under Settings. '
+                    'Your plays will be sent to your ListenBrainz profile.',
+            style: const TextStyle(color: kMuted, fontSize: 13),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _token,
+            autofocus: true,
+            onSubmitted: (_) => _connect(),
+            decoration: const InputDecoration(labelText: 'User token'),
+          ),
+          CheckboxListTile(
+            value: _custom,
+            onChanged: (v) => setState(() => _custom = v ?? false),
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            dense: true,
+            title: const Text('Use my own ListenBrainz-compatible server'),
+            subtitle: const Text('For example Koito or Maloja'),
+          ),
+          if (_custom)
+            TextField(
+              controller: _url,
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              onSubmitted: (_) => _connect(),
+              decoration: const InputDecoration(
+                labelText: 'Server address',
+                hintText: 'https://koito.example.com/apis/listenbrainz',
+              ),
+            ),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(_error!, style: const TextStyle(color: _red, fontSize: 13)),
+            ),
+        ]),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        TextButton(
+          onPressed: _saving ? null : _connect,
+          child: Text(_saving ? 'Checking…' : 'Connect'),
+        ),
+      ],
+    );
   }
 }

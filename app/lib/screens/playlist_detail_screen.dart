@@ -1,7 +1,7 @@
 import 'dart:io' show Platform;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../api.dart';
@@ -12,6 +12,7 @@ import '../downloads.dart';
 import '../models.dart';
 import '../player.dart';
 import '../theme.dart';
+import '../widgets/load_failed.dart';
 import '../widgets/cover.dart';
 import '../widgets/playlist_actions.dart';
 import '../widgets/track_selection.dart';
@@ -349,19 +350,12 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
   Future<void> _uploadCover() async {
     final api = context.read<Api>();
     final messenger = ScaffoldMessenger.of(context);
-    // withData so we reliably get bytes on Android (a picked image's path is
-    // often a content URI that MultipartFile.fromPath cannot read).
-    final res = await FilePicker.platform.pickFiles(type: FileType.image, withData: true);
-    final file = res?.files.singleOrNull;
+    // Read the bytes through the picker: on Android a picked image may only be
+    // reachable as a content URI, which MultipartFile.fromPath cannot read.
+    final file = await FilePicker.pickFile(type: FileType.image);
     if (file == null) return;
     try {
-      if (file.bytes != null) {
-        await api.uploadPlaylistCoverBytes(widget.playlistId, file.bytes!, file.name);
-      } else if (file.path != null) {
-        await api.uploadPlaylistCover(widget.playlistId, file.path!);
-      } else {
-        throw 'No image data';
-      }
+      await api.uploadPlaylistCoverBytes(widget.playlistId, await file.readAsBytes(), file.name);
       // Evict the currently-shown cover from the image cache and bump the version
       // so the new image is fetched and displayed immediately.
       await NetworkImage(api.playlistCoverUrl(widget.playlistId, _coverVer)).evict();
@@ -684,6 +678,10 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
       body: FutureBuilder<Playlist>(
         future: _future,
         builder: (context, snap) {
+          if (snap.hasError && !snap.hasData) {
+            return LoadFailed(
+                message: "Couldn't load this playlist", onRetry: () => setState(_load));
+          }
           if (!snap.hasData) return const Center(child: CircularProgressIndicator());
           // Shown, played and queued in the chosen order.
           final base = _orderOverride ?? snap.data!.tracks;
@@ -771,10 +769,20 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
                       final id = tracks[i].id;
                       final api = context.read<Api>();
                       final downloads = context.read<DownloadManager>();
-                      await api.removeFromPlaylist(widget.playlistId, id);
-                      // Removed from this playlist — drop its download if no other
-                      // source still needs it.
-                      await downloads.onRemovedFromSource(id, widget.playlistId);
+                      // A dismissed row must leave the list in this same frame.
+                      setState(() => _orderOverride = [
+                            for (final t in base)
+                              if (t.id != id) t
+                          ]);
+                      try {
+                        await api.removeFromPlaylist(widget.playlistId, id);
+                        // Removed from this playlist: drop its download if no
+                        // other source still needs it.
+                        await downloads.onRemovedFromSource(id, widget.playlistId);
+                      } catch (_) {
+                        // Reloading below brings the song back.
+                      }
+                      if (mounted) setState(_load);
                     },
                     child: TrackTile(
                       tracks: tracks,

@@ -179,8 +179,8 @@ export function PlaylistView({
       await api.post(`/api/playlists/${playlistId}/cover/regenerate`);
       setCoverErr(false);
       setCoverVer((v) => v + 1);
-    } catch {
-      /* no covers to collage */
+    } catch (e) {
+      showToast(e instanceof Error && e.message ? e.message : "Couldn't make a cover");
     }
   }
 
@@ -192,8 +192,8 @@ export function PlaylistView({
       await uploadPlaylistCover(playlistId, f);
       setCoverErr(false);
       setCoverVer((v) => v + 1);
-    } catch {
-      /* ignore */
+    } catch (e) {
+      showToast(e instanceof Error && e.message ? `Couldn't set the cover: ${e.message}` : "Couldn't set the cover");
     }
     if (fileRef.current) fileRef.current.value = "";
   }
@@ -423,7 +423,9 @@ export function PlaylistView({
                   </td>
                   <td
                     className="cursor-pointer px-3 py-2 text-center text-[var(--muted)]"
-                    onClick={() => player.playQueue(tracks, i)}
+                    onClick={() =>
+                      isCurrent ? player.toggle() : player.playQueue(tracks, i, { playlistId })
+                    }
                   >
                     <span className="group-hover:hidden">
                       {isPlayingThis(t.id) ? (
@@ -442,7 +444,7 @@ export function PlaylistView({
                     <div className="flex items-center gap-3">
                       <div
                         className="h-10 w-10 shrink-0 cursor-pointer overflow-hidden rounded bg-[var(--panel-2)]"
-                        onClick={() => player.playQueue(tracks, i)}
+                        onClick={() => player.playQueue(tracks, i, { playlistId })}
                       >
                         {!thumbErr.has(t.id) ? (
                           // eslint-disable-next-line @next/next/no-img-element
@@ -461,7 +463,7 @@ export function PlaylistView({
                       <div className="min-w-0">
                         <div
                           className={`cursor-pointer truncate font-medium ${isCurrent ? "text-[var(--accent)]" : ""}`}
-                          onClick={() => player.playQueue(tracks, i)}
+                          onClick={() => player.playQueue(tracks, i, { playlistId })}
                         >
                           {t.title}
                         </div>

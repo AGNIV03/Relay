@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 // Matches the web app: near-black surfaces with a modern cyan accent.
 const kBg = Color(0xFF0A0A0B);

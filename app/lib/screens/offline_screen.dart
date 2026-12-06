@@ -1,5 +1,5 @@
 import 'dart:math' show Random;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../app_icons.dart';
@@ -131,6 +131,11 @@ class _OfflineRootState extends State<OfflineRoot> with SingleTickerProviderStat
             tooltip: 'Retry connection',
             icon: const Icon(LucideIcons.refreshCw, size: 20),
             onPressed: () => _retry(context),
+          ),
+          IconButton(
+            tooltip: 'Sign in or change server',
+            icon: const Icon(Icons.login, size: 20),
+            onPressed: () => context.read<AppState>().showSignIn(),
           ),
           const SizedBox(width: 4),
         ],
@@ -328,8 +333,9 @@ class OfflineEmptyScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Center(
-        child: Padding(
+      body: SafeArea(
+          child: Center(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(32),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -351,10 +357,15 @@ class OfflineEmptyScreen extends StatelessWidget {
                 label: const Text('Retry connection'),
                 onPressed: () => _retry(context),
               ),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: () => context.read<AppState>().showSignIn(),
+                child: const Text('Sign in or change server'),
+              ),
             ],
           ),
         ),
-      ),
+      )),
     );
   }
 }

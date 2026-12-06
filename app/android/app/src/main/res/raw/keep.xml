@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Resource shrinking: these are looked up by name at runtime (audio_service
+     resolves notification icons with getIdentifier, Android Auto reads the
+     notification icon from the manifest), so the shrinker can't see the use. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/audio_service_*,@drawable/ic_notification,@mipmap/ic_launcher*,@xml/automotive_app_desc,@xml/cover_paths" />

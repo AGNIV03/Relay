@@ -151,7 +151,8 @@ interface PlayerState {
   chorus: ChorusState | null;
   /** True when we're a silent, approved member acting as a remote control. */
   isChorusMember: boolean;
-  startChorus: (mode: "open" | "ask") => void;
+  /** Resolves false when the server refused or couldn't be reached. */
+  startChorus: (mode: "open" | "ask") => Promise<boolean>;
   setChorusMode: (mode: "open" | "ask") => void;
   joinChorus: (hostId: string) => Promise<string>;
   leaveChorus: () => void;
@@ -197,7 +198,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   // Track id whose element is already playing when the index catches up (a
   // gapless / crossfade handover), so the load effect doesn't reload it.
   const handoffRef = useRef<string | null>(null);
-  const retriedRef = useRef<string | null>(null); // media-error retry, once per load
+  // Media-error recovery for the current load: 1 = token renewed, 2 = MP3
+  // transcode tried. failStreakRef counts tracks skipped in a row as unplayable.
+  const retriedRef = useRef<{ id: string; n: number } | null>(null);
+  const failStreakRef = useRef(0);
+  const castFinishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The current play, for the scrobble-completion rule.
   const playRef = useRef<{
     trackId: string;
@@ -509,7 +514,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (remaining > fade + PRELOAD_LEAD_SEC) return;
     const target = naturalNext();
     const nextT = target != null ? queueRef.current[target] : null;
-    if (target == null || !nextT || target === indexRef.current) {
+    if (
+      target == null ||
+      !nextT ||
+      target === indexRef.current ||
+      nextT.id === queueRef.current[indexRef.current]?.id // same song twice in a row: onEnd restarts it
+    ) {
       if (preloadRef.current) dropPreload();
       return;
     }
@@ -531,6 +541,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   // ---- Scrobbling: "now playing" at 5s, completion once per play ----
   const beginPlay = useCallback((t: Track) => {
+    scrobbled.current.delete(t.id); // a repeat is a new play
     playRef.current = {
       trackId: t.id,
       startedAt: new Date().toISOString(),
@@ -635,6 +646,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (!isActive(e)) return;
       const audio = audioRef.current!;
       setPosition(audio.currentTime);
+      if (audio.currentTime > 1) failStreakRef.current = 0; // it plays
       const t = deckOf(audio)?.track ?? queueRef.current[indexRef.current];
       if (t) trackProgress(t, audio.currentTime, audio.duration);
       transitionTick();
@@ -700,6 +712,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         restart(); // single-track queue on repeat-all
         return;
       }
+      if (queueRef.current[target]?.id === deckOf(audio)?.track?.id) {
+        // The same song queued twice in a row: the load effect keys on the
+        // track id and wouldn't fire, so restart it here.
+        restart();
+        setIndex(target);
+        return;
+      }
       // Gapless: the next track is already buffered on the other deck.
       const nextT = queueRef.current[target];
       if (nextT && preloadRef.current?.trackId === nextT.id && swapToPreload()) {
@@ -729,15 +748,35 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       }
       if (castingRef.current) return;
       const id = d.track.id;
-      if (retriedRef.current === id) return;
-      retriedRef.current = id;
+      const r = retriedRef.current?.id === id ? retriedRef.current : { id, n: 0 };
+      retriedRef.current = r;
+      r.n++;
       const at = el.currentTime;
-      void ensureMediaToken(true).then(() => {
-        if (audioRef.current !== el || d.track?.id !== id) return;
-        if (at > 0) pendingSeekRef.current = at;
-        el.src = streamUrl(id);
+      if (r.n === 1) {
+        void ensureMediaToken(true).then(() => {
+          if (audioRef.current !== el || d.track?.id !== id) return;
+          if (at > 0) pendingSeekRef.current = at;
+          el.src = streamUrl(id);
+          el.play().catch(() => setPlaying(false));
+        });
+        return;
+      }
+      if (r.n === 2 && at < 1) {
+        // The browser may not decode this file: try a 320k MP3 transcode.
+        el.src = streamUrl(id, { format: "mp3", bitrate: 320 });
         el.play().catch(() => setPlaying(false));
-      });
+        return;
+      }
+      // Unplayable. Move on instead of stalling the queue, unless we're
+      // following someone, offline, or several tracks in a row have failed
+      // (then it's the connection or the server, not the files).
+      setPlaying(false);
+      failStreakRef.current++;
+      if (listenHostRef.current || restoreAfterCurrentRef.current) return;
+      if (failStreakRef.current >= 3 || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+      const target = advance(1, repeatRef.current === "all");
+      if (target === null || queueRef.current[target]?.id === id) return;
+      setIndex(target);
     };
     for (const d of decks) {
       d.el.addEventListener("timeupdate", onTime);
@@ -862,6 +901,31 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (!connected || !castingRef.current) return;
+      // The receiver's queue is loaded without a repeat mode, so wrapping around
+      // is done from here: when it reports the queue finished (and still does a
+      // moment later, so a gap between two items doesn't count), repeat-all
+      // starts over and repeat-one replays the last track.
+      if (!s.finished) {
+        if (castFinishTimerRef.current) clearTimeout(castFinishTimerRef.current);
+        castFinishTimerRef.current = null;
+      } else if (!castFinishTimerRef.current && repeatRef.current !== "off") {
+        castFinishTimerRef.current = setTimeout(() => {
+          castFinishTimerRef.current = null;
+          if (!castingRef.current || !castSnapshot().finished) return;
+          const q = queueRef.current;
+          const i = indexRef.current;
+          const rep = repeatRef.current;
+          if (!q.length || rep === "off") return;
+          const target = rep === "one" ? i : (i + 1) % q.length;
+          if (target === i || q[target].id === q[i]?.id) {
+            beginPlay(q[target]);
+            void castLoadFrom(target, 0, true);
+            if (target !== i) setIndex(target);
+          } else {
+            setIndex(target);
+          }
+        }, 1500);
+      }
       if (s.trackId && s.playerState !== "IDLE") lastCastRef.current = s;
       setPlaying(!s.paused && s.playerState !== "IDLE");
       // While a command we sent is in flight, ignore stale receiver reports.
@@ -906,7 +970,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         trackProgress(t, s.position, s.duration);
       }
     });
-    return unsub;
+    return () => {
+      unsub();
+      if (castFinishTimerRef.current) clearTimeout(castFinishTimerRef.current);
+      castFinishTimerRef.current = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1026,10 +1094,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     for (const t of queueRef.current) pool.set(t.id, t);
     for (const t of c.queue) pool.set(t.id, t);
     const missing = ids.filter((id) => !pool.has(id));
-    if (missing.length) {
+    // In batches: hundreds of ids in one query string overflow the URL limit.
+    for (let i = 0; i < missing.length; i += 100) {
       try {
         const r = await api.get<{ tracks: Track[] }>(
-          `/api/library/tracks/by-ids?ids=${missing.join(",")}`,
+          `/api/library/tracks/by-ids?ids=${missing.slice(i, i + 100).join(",")}`,
         );
         for (const t of r.tracks) pool.set(t.id, t);
       } catch {
@@ -1243,10 +1312,25 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       userQRef.current = new Array(q.length).fill(false);
       setQueue(q);
       setIndex(startIdx);
+      // Picking the track that's already current doesn't re-run the load effect
+      // (it keys on the track id): start it again here, reloading a failed load.
+      const first = q[startIdx];
+      if (first.id === currentIdRef.current) {
+        beginPlay(first);
+        const audio = audioRef.current;
+        if (castingRef.current) {
+          void castLoadFrom(startIdx, 0, true);
+        } else if (audio && (audio.error || !audio.getAttribute("src"))) {
+          loadLocal(first, 0, true);
+        } else {
+          doSeek(0);
+          doPlay();
+        }
+      }
       // Chorus is opt-in (same as the apps): playback no longer auto-hosts a
       // session; the user starts Chorus explicitly from its control.
     },
-    [shuffle, memberNow, sendCommand],
+    [shuffle, memberNow, sendCommand, beginPlay, castLoadFrom, loadLocal, doSeek, doPlay],
   );
 
   const shuffleAndPlay = useCallback(
@@ -1269,6 +1353,24 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     else doPause();
   }, [localCurrent, memberNow, sendCommand, memberPositionMs, isPaused, doPlay, doPause]);
 
+  // Move to queue position `target`. When it holds the same song as the current
+  // one (queued twice in a row) the load effect won't fire, so restart by hand.
+  const goTo = useCallback(
+    (target: number) => {
+      const t = queueRef.current[target];
+      if (t && target !== indexRef.current && t.id === currentIdRef.current) {
+        beginPlay(t);
+        if (castingRef.current) void castLoadFrom(target, 0, true);
+        else {
+          doSeek(0);
+          doPlay();
+        }
+      }
+      setIndex(target);
+    },
+    [beginPlay, castLoadFrom, doSeek, doPlay],
+  );
+
   const next = useCallback(() => {
     if (memberNow()) {
       const c = chorusRef.current!;
@@ -1277,8 +1379,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       return;
     }
     const target = advance(1, true);
-    if (target !== null) setIndex(target);
-  }, [advance, memberNow, sendCommand]);
+    if (target !== null) goTo(target);
+  }, [advance, memberNow, sendCommand, goTo]);
 
   const prev = useCallback(() => {
     if (memberNow()) {
@@ -1295,8 +1397,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       return;
     }
     const target = advance(-1, true);
-    if (target !== null) setIndex(target);
-  }, [advance, memberNow, sendCommand, memberPositionMs, posSec, doSeek, broadcastChorus]);
+    if (target !== null) goTo(target);
+  }, [advance, memberNow, sendCommand, memberPositionMs, posSec, doSeek, broadcastChorus, goTo]);
 
   const seek = useCallback(
     (sec: number) => {
@@ -1366,6 +1468,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           el.isContentEditable)
       ) {
         return;
+      }
+      if (el) {
+        // An open dialog or menu owns the keyboard.
+        if (el.closest('[role="dialog"], [role="menu"], [role="listbox"]')) return;
+        // Space activates a focused control, and arrows move a slider.
+        if (e.code === "Space" && el.closest('button, a[href], summary, [role="button"], [role="switch"], [role="checkbox"], [role="tab"]')) return;
+        if (e.code.startsWith("Arrow") && el.closest('[role="slider"], [role="tablist"], [role="radiogroup"]')) return;
       }
       switch (e.code) {
         case "Space":
@@ -1616,9 +1725,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         if (i >= 0 && i < c.queueIds.length) sendCommand({ index: i, positionMs: 0, playing: true });
         return;
       }
-      if (i >= 0 && i < queueRef.current.length) setIndex(i);
+      if (i >= 0 && i < queueRef.current.length) goTo(i);
     },
-    [memberNow, sendCommand],
+    [memberNow, sendCommand, goTo],
   );
 
   const isUserQueued = useCallback(
@@ -1739,11 +1848,25 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const stopListenAlong = useCallback(() => {
     setListenHost(null);
+    const saved = savedSessionRef.current;
+    if (!saved) return;
+    const audio = audioRef.current;
     // Let the current song finish, then restore the saved queue (handled in onEnd).
-    if (savedSessionRef.current && queueRef.current.length) {
+    if (queueRef.current.length && audio && !audio.ended) {
       restoreAfterCurrentRef.current = true;
+      return;
     }
-  }, []);
+    // The followed song already ended (nothing will fire onEnd again): bring
+    // the earlier queue back now, paused where it was.
+    savedSessionRef.current = null;
+    restoreAfterCurrentRef.current = false;
+    if (!saved.queue.length) return;
+    userQRef.current = saved.userQ;
+    scrobbled.current.clear();
+    setQueue(saved.queue);
+    setIndex(Math.min(saved.index, saved.queue.length - 1));
+    setTimeout(() => doPause(), 100);
+  }, [doPause]);
 
   // Long-poll the host while following: match their track + position + seeks/pauses
   // near-instantly (server holds the request until the host's state changes).
@@ -1869,8 +1992,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         chorusRef.current = c;
         setChorus(c);
         startChorusLoop();
+        return true;
       } catch {
-        /* ignore */
+        return false;
       }
     },
     [startChorusLoop, posSec],
@@ -1906,15 +2030,32 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (!("mediaSession" in navigator)) return;
     navigator.mediaSession.setActionHandler("nexttrack", () => next());
     navigator.mediaSession.setActionHandler("previoustrack", () => prev());
-    navigator.mediaSession.setActionHandler("play", () => toggle());
-    navigator.mediaSession.setActionHandler("pause", () => toggle());
-  }, [next, prev, toggle]);
+    // "play" and "pause" are explicit states, not a toggle.
+    const want = (play: boolean) => {
+      const paused = memberNow() ? !chorusRef.current?.playing : isPaused();
+      if (paused === play) toggle();
+    };
+    navigator.mediaSession.setActionHandler("play", () => want(true));
+    navigator.mediaSession.setActionHandler("pause", () => want(false));
+    try {
+      navigator.mediaSession.setActionHandler("seekto", (d) => {
+        if (typeof d.seekTime === "number") seek(d.seekTime);
+      });
+    } catch {
+      /* not supported by this browser */
+    }
+  }, [next, prev, toggle, seek, memberNow, isPaused]);
 
   // Public playback view: a silent member reflects the SHARED (host) state.
   const exposedCurrent = isChorusMember ? chorus!.queue[chorus!.index] ?? null : localCurrent;
   const exposedQueue = isChorusMember ? chorus!.queue : queue;
   const exposedIndex = isChorusMember ? chorus!.index : index;
   const exposedPlaying = isChorusMember ? chorus!.playing : playing;
+  const hasCurrent = !!exposedCurrent;
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    navigator.mediaSession.playbackState = !hasCurrent ? "none" : exposedPlaying ? "playing" : "paused";
+  }, [hasCurrent, exposedPlaying]);
   const casting = castSnap.state === "connected" && !isChorusMember;
   const exposedPosition = isChorusMember ? memberPos / 1000 : casting ? castSnap.position : position;
   const exposedDuration = isChorusMember

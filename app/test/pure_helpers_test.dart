@@ -18,6 +18,11 @@ void main() {
       expect(Api.normalizeServerUrl('http://relay.example.com:8080/x'), 'https://relay.example.com:8080/x');
     });
 
+    test('a public host name that only looks like a private address is upgraded', () {
+      expect(Api.normalizeServerUrl('http://10.example.com'), 'https://10.example.com');
+      expect(Api.normalizeServerUrl('http://192.168.evil.net:4000'), 'https://192.168.evil.net:4000');
+    });
+
     test('keeps http for localhost, .local and private LAN addresses', () {
       for (final u in [
         'http://localhost:4000',

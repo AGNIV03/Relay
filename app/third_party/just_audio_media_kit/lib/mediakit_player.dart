@@ -177,8 +177,13 @@ class MediaKitPlayer extends AudioPlayerPlatform {
         _dataController.add(PlayerDataMessage(speed: rate));
       }),
       _player.stream.log.listen((event) {
-        // ignore: avoid_print
-        print("MPV: [${event.level}] ${event.prefix}: ${event.text}");
+        // PATCH(relay): debug builds only. MPV log lines can include the stream
+        // URL, which carries a media token.
+        assert(() {
+          // ignore: avoid_print
+          print("MPV: [${event.level}] ${event.prefix}: ${event.text}");
+          return true;
+        }());
       }),
     ];
   }

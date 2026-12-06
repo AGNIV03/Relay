@@ -6,6 +6,7 @@ import { X, Music, Heart, ListMusic, Play } from "lucide-react";
 import { api, coverUrl } from "@/lib/api";
 import { usePlayer } from "@/context/PlayerContext";
 import type { UserProfile } from "@/lib/types";
+import { DialogShell } from "./DialogShell";
 
 /** Popup with a user's details, favorite songs, and playlists. */
 export function UserProfileDialog({ userId, onClose }: { userId: string; onClose: () => void }) {
@@ -31,14 +32,12 @@ export function UserProfileDialog({ userId, onClose }: { userId: string; onClose
     : null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      onClick={onClose}
+    <DialogShell
+      onClose={onClose}
+      label="User profile"
+      className="flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--panel)] shadow-2xl"
     >
-      <div
-        className="flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--panel)] shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <>
         {/* Header */}
         <div className="flex items-center gap-4 border-b border-[var(--border)] p-5">
           <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[var(--accent)] to-[var(--accent-2)] text-2xl font-bold text-[var(--accent-ink)]">
@@ -140,7 +139,7 @@ export function UserProfileDialog({ userId, onClose }: { userId: string; onClose
             </>
           )}
         </div>
-      </div>
-    </div>
+      </>
+    </DialogShell>
   );
 }

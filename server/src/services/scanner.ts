@@ -10,6 +10,7 @@ import { IngestRejectedError, sha256File, verifyDecodes } from "./audioCheck.js"
 import { backfillAutotag, queueAutotag } from "./autotag.js";
 import { backfillLoudness, queueLoudness } from "./loudness.js";
 import { recordRejection } from "./ingestLog.js";
+import { STAGING_DIR_NAME } from "../lib/uploadPaths.js";
 
 export { IngestRejectedError } from "./audioCheck.js";
 
@@ -46,6 +47,8 @@ async function* walk(dir: string): AsyncGenerator<string> {
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
+      // Files waiting in the upload box are not part of the library yet.
+      if (entry.name === STAGING_DIR_NAME) continue;
       yield* walk(full);
     } else if (AUDIO_EXT.has(path.extname(entry.name).toLowerCase())) {
       yield full;
@@ -53,12 +56,25 @@ async function* walk(dir: string): AsyncGenerator<string> {
   }
 }
 
+/** True for Prisma's unique-constraint error (someone else created the row first). */
+function isUniqueViolation(e: unknown): boolean {
+  return (e as { code?: string } | null)?.code === "P2002";
+}
+
 export async function findOrCreateArtist(name: string): Promise<string> {
   const clean = name.trim() || "Unknown Artist";
   const existing = await prisma.artist.findUnique({ where: { name: clean } });
   if (existing) return existing.id;
-  const created = await prisma.artist.create({ data: { name: clean } });
-  return created.id;
+  try {
+    const created = await prisma.artist.create({ data: { name: clean } });
+    return created.id;
+  } catch (e) {
+    // Two ingests of the same new artist at once: the other one won the create.
+    if (!isUniqueViolation(e)) throw e;
+    const again = await prisma.artist.findUnique({ where: { name: clean } });
+    if (!again) throw e;
+    return again.id;
+  }
 }
 
 export async function findOrCreateAlbum(
@@ -71,8 +87,17 @@ export async function findOrCreateAlbum(
     where: { title_artistId: { title: clean, artistId } },
   });
   if (existing) return existing.id;
-  const created = await prisma.album.create({ data: { title: clean, artistId, year } });
-  return created.id;
+  try {
+    const created = await prisma.album.create({ data: { title: clean, artistId, year } });
+    return created.id;
+  } catch (e) {
+    if (!isUniqueViolation(e)) throw e;
+    const again = await prisma.album.findUnique({
+      where: { title_artistId: { title: clean, artistId } },
+    });
+    if (!again) throw e;
+    return again.id;
+  }
 }
 
 /** Save embedded cover art to DATA_PATH/covers/<albumId>.<ext>, return relative path. */
@@ -232,7 +257,7 @@ export async function ingestFile(
   const common = meta.common;
   const fmt = meta.format;
 
-  const artistName = (common.artist || common.albumartist || "").trim() || "Unknown Artist";
+  const artistName = (common.artist || common.albumArtist || "").trim() || "Unknown Artist";
   const title = common.title || path.basename(file, path.extname(file));
   const albumTitle = (common.album || "Unknown Album").trim() || "Unknown Album";
   // Reject duplicate songs (same title + album + artist already in the library).
@@ -267,9 +292,9 @@ export async function ingestFile(
   const data = {
     title,
     duration: fmt.duration ?? 0,
-    trackNo: common.track?.no ?? null,
-    discNo: common.disk?.no ?? null,
-    genre: common.genre?.[0] ?? null,
+    trackNo: common.trackNumber ?? null,
+    discNo: common.discNumber ?? null,
+    genre: common.genres?.[0] ?? null,
     format: path.extname(file).slice(1).toLowerCase(),
     bitrate: fmt.bitrate ? Math.round(fmt.bitrate / 1000) : null,
     size: stat.size,
@@ -354,16 +379,50 @@ async function backfillHashes(limit: number) {
   }
 }
 
+/**
+ * Should a scan that found `missing` of `total` tracks gone actually delete
+ * them? Deleting a track cascades to every user's likes, playlist entries and
+ * history, so a music folder that is merely unavailable (unmounted disk, bad
+ * bind mount) must not be mistaken for "the files were deleted": refuse when
+ * the folder can't be read, or when everything (or nearly everything in a
+ * library of any size) vanished at once.
+ */
+export function pruneIsSafe(opts: { rootReadable: boolean; total: number; missing: number }): boolean {
+  if (opts.missing === 0) return true;
+  if (!opts.rootReadable) return false;
+  if (opts.missing >= opts.total) return opts.total <= 3; // "all gone" is only believable when tiny
+  return opts.total < 20 || opts.missing / opts.total <= 0.5;
+}
+
 /** Remove DB tracks whose files no longer exist on disk. */
 async function pruneMissing(result: ScanResult) {
   const tracks = await prisma.track.findMany({ select: { id: true, path: true } });
+  const missing: string[] = [];
   for (const t of tracks) {
     try {
       await fs.access(t.path);
     } catch {
-      await prisma.track.delete({ where: { id: t.id } });
-      result.removed++;
+      missing.push(t.id);
     }
+  }
+  let rootReadable = true;
+  try {
+    await fs.readdir(env.musicPath);
+  } catch {
+    rootReadable = false;
+  }
+  if (!pruneIsSafe({ rootReadable, total: tracks.length, missing: missing.length })) {
+    result.errors++;
+    console.error(
+      `[scan] ${missing.length} of ${tracks.length} tracks look missing` +
+        (rootReadable ? "" : " and the music folder can't be read") +
+        ". Not removing anything: check that the music folder is mounted, then scan again.",
+    );
+    return;
+  }
+  for (const id of missing) {
+    await prisma.track.deleteMany({ where: { id } });
+    result.removed++;
   }
   const emptyAlbums = await prisma.album.findMany({
     where: { tracks: { none: {} } },

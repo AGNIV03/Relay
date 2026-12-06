@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import Link from "next/link";
 import { X, FileUp, ClipboardList, Link2, CheckCircle2 } from "lucide-react";
 import { playlistApi } from "@/lib/api2";
+import { DialogShell } from "./DialogShell";
 import type { ImportResult, ImportSource } from "@/lib/types2";
 
 const SOURCES: { key: ImportSource; label: string; Icon: typeof FileUp }[] = [
@@ -78,11 +79,13 @@ export function ImportPlaylistDialog({
     "w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none focus:border-[var(--accent)]";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div
-        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--panel)] shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <DialogShell
+      onClose={onClose}
+      canClose={!busy}
+      label="Import playlist"
+      className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--panel)] shadow-2xl"
+    >
+      <>
         <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-4">
           <h2 className="text-lg font-semibold">Import playlist</h2>
           <button onClick={onClose} className="text-[var(--muted)] hover:text-white" title="Close">
@@ -225,7 +228,7 @@ export function ImportPlaylistDialog({
             </div>
           </form>
         )}
-      </div>
-    </div>
+      </>
+    </DialogShell>
   );
 }

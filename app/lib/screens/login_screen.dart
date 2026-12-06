@@ -1,8 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../api.dart';
 import '../app_state.dart';
 import '../theme.dart';
+import '../widgets/password_field.dart';
+import 'about_screen.dart';
 import 'register_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -34,6 +36,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -45,7 +48,7 @@ class _LoginScreenState extends State<LoginScreen> {
             _pass.text,
           );
     } catch (e) {
-      setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = e.toString());
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -54,7 +57,8 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Center(
+      body: SafeArea(
+          child: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: ConstrainedBox(
@@ -104,11 +108,10 @@ class _LoginScreenState extends State<LoginScreen> {
                       decoration: const InputDecoration(labelText: 'Username'),
                     ),
                     const SizedBox(height: 12),
-                    TextField(
+                    PasswordField(
                       controller: _pass,
-                      obscureText: true,
+                      autofillHints: const [AutofillHints.password],
                       onSubmitted: (_) => _submit(),
-                      decoration: const InputDecoration(labelText: 'Password'),
                     ),
                     const SizedBox(height: 20),
                     FilledButton(
@@ -130,13 +133,18 @@ class _LoginScreenState extends State<LoginScreen> {
                               )),
                       child: const Text('Have an invite code? Create an account'),
                     ),
+                    TextButton(
+                      onPressed: () => Navigator.of(context)
+                          .push(MaterialPageRoute(builder: (_) => const AboutScreen())),
+                      child: const Text('Need help?', style: TextStyle(color: kMuted)),
+                    ),
                   ],
                 ),
               ),
             ),
           ),
         ),
-      ),
+      )),
     );
   }
 }

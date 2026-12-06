@@ -1,7 +1,7 @@
 name: stream_app
 description: "Self-hosted music streaming client (Windows / Android / web)."
 publish_to: 'none'
-version: 1.0.4+5
+version: 1.1.0+6
 
 environment:
   sdk: ^3.12.2
@@ -9,17 +9,17 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  cupertino_icons: ^1.0.8
+  cupertino_icons: ^2.0.0
 
   # Networking
   http: ^1.2.2
 
   # Disk-cached network images (album/track covers) — avoids re-downloading
   # every cover while scrolling lists or reopening the queue panel.
-  cached_network_image: ^3.4.1
+  cached_network_image: ^4.1.1
 
   # Audio playback + background controls (Android / iOS / macOS / web)
-  just_audio: ^0.9.42
+  just_audio: ^0.10.6
   just_audio_background: ^0.0.1-beta.13
   # Windows/Linux desktop audio backend for just_audio. NOTE: this also pulls a
   # large Android NDK + libmpv binaries into Android builds it never uses, so for
@@ -44,18 +44,22 @@ dependencies:
 
   # Desktop window control + system-tray (close button hides to the tray instead
   # of quitting; quit from the tray's right-click menu).
-  window_manager: ^0.4.3
-  tray_manager: ^0.5.0
+  window_manager: ^0.7.2
+  tray_manager: ^0.9.2
 
   # Pick local audio files to upload (desktop + mobile).
-  file_picker: ^8.1.4
-  share_plus: ^12.0.2
+  file_picker: ^13.4.1
+  share_plus: ^13.3.1
   connectivity_plus: ^7.3.2
 
   # Chromecast discovery (mDNS `_googlecast._tcp`, pure Dart: Android + Windows).
   # The Cast v2 protocol itself is implemented in lib/cast/ (no native SDK).
   multicast_dns: ^0.3.3+1
   url_launcher: ^6.3.3
+  material_ui: ^1.12.0
+  desktop_drop: ^0.8.0
+  package_info_plus: ^10.2.2
+  http_parser: ^4.1.2
 
 # Patched just_audio_background: media notification shows prev/play/next only
 # (no stop button), and extra players (the crossfade overlap) run as plain

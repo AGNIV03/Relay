@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../api.dart';
@@ -8,6 +8,7 @@ import '../format.dart';
 import '../models.dart';
 import '../player.dart';
 import '../theme.dart';
+import '../widgets/load_failed.dart';
 import '../widgets/playlist_actions.dart';
 import '../widgets/track_selection.dart';
 import '../widgets/track_sort.dart';
@@ -131,6 +132,11 @@ class _LikedSongsScreenState extends State<LikedSongsScreen> {
       body: FutureBuilder<Playlist>(
         future: _future,
         builder: (context, snap) {
+          if (snap.hasError && !snap.hasData) {
+            return LoadFailed(
+                message: "Couldn't load your liked songs",
+                onRetry: () => setState(() => _future = _load()));
+          }
           if (!snap.hasData) return const Center(child: CircularProgressIndicator());
           final tracks = sortTracks(snap.data!.tracks, _sort.order, _sort.asc,
               addedAt: snap.data!.addedAt);

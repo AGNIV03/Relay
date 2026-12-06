@@ -263,7 +263,10 @@ router.get("/activity/:userId/poll", async (req, res) => {
   if (denied) return res.status(403).json({ error: denied });
   const since = qnum(req.query.since) || 0;
   const a = getActivity(hostId);
-  if (!a || a.version > since) return res.json(await hostActivity(hostId));
+  // No presence yet (server restart, host not playing): hold the poll like any
+  // other "nothing new", except when the caller's cursor is from before the
+  // restart and must be reset first.
+  if (a ? a.version > since : since > 0) return res.json(await hostActivity(hostId));
 
   // Cap concurrent held polls per user; over the cap, return current state now.
   if (!acquirePoll(me)) return res.json(await hostActivity(hostId));

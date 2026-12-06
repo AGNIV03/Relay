@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Play,
   Pause,
@@ -38,6 +38,9 @@ export function PlayerBar({
 }) {
   const p = usePlayer();
   const [imgError, setImgError] = useState(false);
+  const currentId = p.current?.id;
+  // A missing cover on one track mustn't hide the next track's cover.
+  useEffect(() => setImgError(false), [currentId]);
 
   if (!p.current) {
     return (

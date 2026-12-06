@@ -2,7 +2,8 @@
 # only; the Dart app is AOT-compiled into libapp.so and is unaffected. Flutter's
 # Gradle plugin adds its own embedding rules, and AndroidX / Media3 (ExoPlayer,
 # used by just_audio) ship consumer rules, so this file only pins what those
-# don't cover. Resource shrinking stays OFF (see build.gradle.kts).
+# don't cover. Resource shrinking is on; res/raw/keep.xml pins the resources
+# that are only looked up by name.
 
 # Our vendored audio_service fork (MediaBrowserService, media session, Android
 # Auto browse tree, media-button receiver). It ships no consumer rules and is

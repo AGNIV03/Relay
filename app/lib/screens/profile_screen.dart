@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../api.dart';
 import '../app_icons.dart';
@@ -21,9 +21,7 @@ class ProfileScreen extends StatelessWidget {
     final name = user?.username ?? '';
     final initial = name.isNotEmpty ? name[0].toUpperCase() : '?';
     final role = (user?.role ?? '').toUpperCase();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
+    final top = <Widget>[
         // Header card: avatar, name and a role chip.
         Container(
           margin: const EdgeInsets.fromLTRB(16, 20, 16, 8),
@@ -116,16 +114,34 @@ class ProfileScreen extends StatelessWidget {
             onTap: () => signOutAndReset(context),
           ),
         ]),
-        if (showFriends) ...[
-          const Padding(
-            padding: EdgeInsets.fromLTRB(20, 18, 20, 6),
-            child: Text('Friend activity',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-          ),
-          const Expanded(child: FriendsList()),
-        ],
-      ],
+    ];
+    if (!showFriends) {
+      return SingleChildScrollView(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: top),
+      );
+    }
+    const friendsHeader = Padding(
+      padding: EdgeInsets.fromLTRB(20, 18, 20, 6),
+      child: Text('Friend activity', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
     );
+    return LayoutBuilder(builder: (context, c) {
+      // Short screens (landscape, small phones): everything scrolls, and the
+      // friends list gets a fixed height instead of the (missing) leftover space.
+      if (c.maxHeight < 620) {
+        return SingleChildScrollView(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            ...top,
+            friendsHeader,
+            const SizedBox(height: 320, child: FriendsList()),
+          ]),
+        );
+      }
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        ...top,
+        friendsHeader,
+        const Expanded(child: FriendsList()),
+      ]);
+    });
   }
 
   Widget _card(List<Widget> children) => Container(

@@ -77,8 +77,8 @@ export interface InviteCheck {
 
 /** GET /api/scrobbling (and every scrobbling mutation). */
 export interface ScrobblingStatus {
-  listenbrainz: { connected: boolean; username: string | null };
-  lastfm: { connected: boolean; username: string | null; available: boolean };
+  /** `url` is set when the user scrobbles to their own compatible server. */
+  listenbrainz: { connected: boolean; username: string | null; url?: string | null };
 }
 
 export type ImportSource = "m3u" | "text" | "spotify";

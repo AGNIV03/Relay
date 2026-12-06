@@ -1,9 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../api.dart';
 import '../models.dart';
 import '../player.dart';
 import '../theme.dart';
+import '../widgets/load_failed.dart';
 import '../widgets/cover.dart';
 import '../widgets/track_tile.dart';
 
@@ -31,6 +32,12 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
       body: FutureBuilder<Album>(
         future: _future,
         builder: (context, snap) {
+          if (snap.hasError && !snap.hasData) {
+            return LoadFailed(
+                message: "Couldn't load this album",
+                onRetry: () => setState(
+                    () => _future = context.read<Api>().album(widget.albumId)));
+          }
           if (!snap.hasData) {
             return const Center(child: CircularProgressIndicator());
           }

@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { Play, Music } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Play, Pause, Music } from "lucide-react";
 import { usePlayer } from "@/context/PlayerContext";
 import { fmtTime } from "@/lib/format";
 import type { Track } from "@/lib/types";
@@ -20,7 +20,17 @@ export function TrackList({
   // Rows edited via "Edit info" show their new values right away (the parent
   // page owns the list and would otherwise only update on its next reload).
   const [edited, setEdited] = useState<Record<string, Track>>({});
-  const rows = tracks.map((t) => edited[t.id] ?? t);
+  // Deleted from a row menu: hide it without reloading the page.
+  const [gone, setGone] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    const onDeleted = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      if (typeof id === "string") setGone((s) => new Set(s).add(id));
+    };
+    window.addEventListener("track-deleted", onDeleted);
+    return () => window.removeEventListener("track-deleted", onDeleted);
+  }, []);
+  const rows = tracks.filter((t) => !gone.has(t.id)).map((t) => edited[t.id] ?? t);
 
   return (
     <div className="overflow-hidden rounded-xl border border-[var(--border)]">
@@ -46,7 +56,7 @@ export function TrackList({
               >
                 <td
                   className="cursor-pointer px-3 py-2 text-center text-[var(--muted)]"
-                  onClick={() => player.playQueue(rows, i)}
+                  onClick={() => (isCurrent ? player.toggle() : player.playQueue(rows, i))}
                 >
                   <span className="group-hover:hidden">
                     {isCurrent && player.playing ? (
@@ -55,7 +65,11 @@ export function TrackList({
                       i + 1
                     )}
                   </span>
-                  <Play size={14} className="mx-auto hidden group-hover:block" />
+                  {isCurrent && player.playing ? (
+                    <Pause size={14} className="mx-auto hidden group-hover:block" />
+                  ) : (
+                    <Play size={14} className="mx-auto hidden group-hover:block" />
+                  )}
                 </td>
                 <td className="cursor-pointer px-3 py-2" onClick={() => player.playQueue(rows, i)}>
                   <div className={`font-medium ${isCurrent ? "text-[var(--accent)]" : ""}`}>
@@ -81,7 +95,7 @@ export function TrackList({
               </tr>
             );
           })}
-          {tracks.length === 0 && (
+          {rows.length === 0 && (
             <tr>
               <td colSpan={5} className="px-3 py-8 text-center text-[var(--muted)]">
                 No tracks

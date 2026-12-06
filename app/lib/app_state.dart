@@ -36,7 +36,7 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Re-fetch liked ids (e.g. after uploading, which auto-likes).
+  /// Re-fetch liked ids (e.g. after adding uploads that were hearted).
   Future<void> reloadLiked() => _loadLiked();
 
   /// Like / unlike a track (optimistic).
@@ -74,7 +74,10 @@ class AppState extends ChangeNotifier {
     // a server — never trap a fresh / logged-out-without-server install here; it
     // must reach the login screen (where the server URL is entered) even with no
     // connectivity. So only fall offline if there's a prior session to fall back to.
-    final hadSession = api.isLoggedIn || api.baseUrl.isNotEmpty;
+    // A saved server address alone doesn't count: after signing out it stays
+    // saved, and an unreachable server would then lock the app in offline mode
+    // with no way back to the sign-in screen.
+    final hadSession = api.isLoggedIn;
     if (hadSession && !await api.isOnline()) {
       offline = true;
       loading = false;
@@ -87,10 +90,11 @@ class AppState extends ChangeNotifier {
       if (user != null) {
         _loadLiked();
         unawaited(api.ensureMediaToken());
-      } else if (!await api.isOnline()) {
-        // The account check failed because the server went down mid-launch (e.g.
-        // a restart), not because the session is invalid: go offline instead of
-        // dropping the user on the sign-in screen.
+      } else if (api.isLoggedIn || !await api.isOnline()) {
+        // The account check failed, but the session wasn't refused (a refused
+        // one clears the tokens): the server hiccupped or went down mid-launch
+        // (e.g. a restart). Go offline instead of dropping a signed-in user on
+        // the sign-in screen; Retry picks the session back up.
         offline = true;
       }
     }
@@ -103,7 +107,8 @@ class AppState extends ChangeNotifier {
     if (!await api.isOnline()) return false;
     if (api.isLoggedIn) {
       final me = await api.me();
-      if (me == null && !await api.isOnline()) return false; // went down again
+      // No account, but the tokens survived: a failed check, not a refusal.
+      if (me == null && api.isLoggedIn) return false;
       user = me;
       if (user != null) {
         _loadLiked();
@@ -113,6 +118,14 @@ class AppState extends ChangeNotifier {
     offline = false;
     notifyListeners();
     return true;
+  }
+
+  /// Leave offline mode for the sign-in screen (sign in again, or change the
+  /// server address). Downloads stay on the device.
+  void showSignIn() {
+    offline = false;
+    user = null;
+    notifyListeners();
   }
 
   Future<void> login(String url, String username, String password) async {
@@ -137,7 +150,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    await api.clearTokens();
+    await api.logout();
     user = null;
     _liked.clear();
     notifyListeners();

@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ExternalLink, Radio, SlidersHorizontal } from "lucide-react";
+import { ExternalLink, LifeBuoy, Radio, SlidersHorizontal } from "lucide-react";
 import { scrobblingApi } from "@/lib/api2";
 import type { ScrobblingStatus } from "@/lib/types2";
+import { APP_VERSION } from "@/lib/version";
 import { loadPlaybackSettings, savePlaybackSetting, type PlaybackSettings } from "@/lib/prefs2";
 
 export default function SettingsPage() {
@@ -12,6 +13,7 @@ export default function SettingsPage() {
       <h1 className="mb-6 text-2xl font-bold">Settings</h1>
       <PlaybackSection />
       <ScrobblingSection />
+      <AboutSection />
     </div>
   );
 }
@@ -126,12 +128,11 @@ function Switch({
 function ScrobblingSection() {
   const [status, setStatus] = useState<ScrobblingStatus | null>(null);
   const [loadErr, setLoadErr] = useState(false);
-  const [lbToken, setLbToken] = useState("");
-  const [lbBusy, setLbBusy] = useState(false);
-  const [lbErr, setLbErr] = useState<string | null>(null);
-  const [lfToken, setLfToken] = useState<string | null>(null); // pending Last.fm auth
-  const [lfBusy, setLfBusy] = useState(false);
-  const [lfErr, setLfErr] = useState<string | null>(null);
+  const [token, setToken] = useState("");
+  const [custom, setCustom] = useState(false); // use your own compatible server
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     scrobblingApi
@@ -140,87 +141,39 @@ function ScrobblingSection() {
       .catch(() => setLoadErr(true));
   }, []);
 
-  async function connectLb(e: React.FormEvent) {
+  async function connect(e: React.FormEvent) {
     e.preventDefault();
-    if (!lbToken.trim()) return;
-    setLbBusy(true);
-    setLbErr(null);
+    if (busy || !token.trim() || (custom && !url.trim())) return;
+    setBusy(true);
+    setErr(null);
     try {
-      setStatus(await scrobblingApi.connectListenBrainz(lbToken.trim()));
-      setLbToken("");
-    } catch (err) {
-      setLbErr(err instanceof Error ? err.message : "Couldn't connect");
+      setStatus(await scrobblingApi.connectListenBrainz(token.trim(), custom ? url.trim() : undefined));
+      setToken("");
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "Couldn't connect");
     } finally {
-      setLbBusy(false);
+      setBusy(false);
     }
   }
 
-  async function disconnectLb() {
-    setLbBusy(true);
-    setLbErr(null);
+  async function disconnect() {
+    setBusy(true);
+    setErr(null);
     try {
       setStatus(await scrobblingApi.disconnectListenBrainz());
-    } catch (err) {
-      setLbErr(err instanceof Error ? err.message : "Couldn't disconnect");
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "Couldn't disconnect");
     } finally {
-      setLbBusy(false);
+      setBusy(false);
     }
   }
 
-  async function startLf() {
-    setLfBusy(true);
-    setLfErr(null);
-    // Open the tab synchronously (inside the click) so popup blockers allow it,
-    // then point it at Last.fm once the server hands back the auth URL.
-    const win = window.open("about:blank", "_blank");
-    if (win) win.opener = null;
-    try {
-      const r = await scrobblingApi.startLastfm();
-      setLfToken(r.token);
-      if (win) win.location.href = r.authUrl;
-      else window.open(r.authUrl, "_blank", "noopener");
-    } catch (err) {
-      win?.close();
-      setLfErr(err instanceof Error ? err.message : "Couldn't start Last.fm sign-in");
-    } finally {
-      setLfBusy(false);
-    }
-  }
-
-  async function completeLf() {
-    if (!lfToken) return;
-    setLfBusy(true);
-    setLfErr(null);
-    try {
-      setStatus(await scrobblingApi.completeLastfm(lfToken));
-      setLfToken(null);
-    } catch (err) {
-      setLfErr(
-        err instanceof Error && err.message
-          ? err.message
-          : "Not approved yet. Approve Relay on Last.fm, then try again.",
-      );
-    } finally {
-      setLfBusy(false);
-    }
-  }
-
-  async function disconnectLf() {
-    setLfBusy(true);
-    setLfErr(null);
-    try {
-      setStatus(await scrobblingApi.disconnectLastfm());
-    } catch (err) {
-      setLfErr(err instanceof Error ? err.message : "Couldn't disconnect");
-    } finally {
-      setLfBusy(false);
-    }
-  }
-
-  const btn =
-    "rounded-lg px-4 py-1.5 text-sm font-medium transition disabled:opacity-50";
+  const btn = "rounded-lg px-4 py-1.5 text-sm font-medium transition disabled:opacity-50";
   const primary = `${btn} bg-[var(--accent)] text-[var(--accent-ink)] hover:brightness-110`;
   const secondary = `${btn} border border-[var(--border)] hover:bg-[var(--panel-2)]`;
+  const field =
+    "min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-sm outline-none focus:border-[var(--accent)]";
+  const lb = status?.listenbrainz;
 
   return (
     <section className="mb-6 rounded-xl border border-[var(--border)] bg-[var(--panel)] p-5">
@@ -228,7 +181,7 @@ function ScrobblingSection() {
         <Radio size={18} /> Scrobbling
       </h2>
       <p className="mb-4 text-xs text-[var(--muted)]">
-        Send what you listen to on Relay to your ListenBrainz or Last.fm profile.
+        Keep a history of what you listen to on Relay in your ListenBrainz profile. It&apos;s free.
       </p>
 
       {loadErr && !status && (
@@ -236,38 +189,41 @@ function ScrobblingSection() {
       )}
       {!loadErr && !status && <div className="text-sm text-[var(--muted)]">Loading…</div>}
 
-      {status && (
-        <>
-          {/* ListenBrainz */}
-          <div className="border-b border-[var(--border)]/60 pb-4">
-            <div className="mb-2 flex items-center justify-between">
-              <div className="text-sm font-medium">ListenBrainz</div>
-              {status.listenbrainz.connected && (
-                <span className="text-xs text-emerald-400">
-                  Connected{status.listenbrainz.username ? ` as ${status.listenbrainz.username}` : ""}
-                </span>
-              )}
-            </div>
-            {status.listenbrainz.connected ? (
-              <button onClick={disconnectLb} disabled={lbBusy} className={secondary}>
-                Disconnect
-              </button>
-            ) : (
-              <form onSubmit={connectLb} className="flex gap-2">
+      {lb && (
+        <div>
+          <div className="mb-2 flex items-center justify-between gap-3">
+            <div className="text-sm font-medium">ListenBrainz</div>
+            {lb.connected && (
+              <span className="truncate text-xs text-emerald-400">
+                Connected{lb.username ? ` as ${lb.username}` : ""}
+                {lb.url ? ` on ${hostOf(lb.url)}` : ""}
+              </span>
+            )}
+          </div>
+          {lb.connected ? (
+            <button onClick={disconnect} disabled={busy} className={secondary}>
+              Disconnect
+            </button>
+          ) : (
+            <form onSubmit={connect}>
+              <div className="flex gap-2">
                 <input
-                  value={lbToken}
-                  onChange={(e) => setLbToken(e.target.value)}
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
                   placeholder="User token"
+                  aria-label="ListenBrainz user token"
                   spellCheck={false}
                   autoComplete="off"
-                  className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-sm outline-none focus:border-[var(--accent)]"
+                  className={field}
                 />
-                <button type="submit" disabled={lbBusy || !lbToken.trim()} className={primary}>
-                  {lbBusy ? "Connecting…" : "Connect"}
+                <button
+                  type="submit"
+                  disabled={busy || !token.trim() || (custom && !url.trim())}
+                  className={primary}
+                >
+                  {busy ? "Connecting…" : "Connect"}
                 </button>
-              </form>
-            )}
-            {!status.listenbrainz.connected && (
+              </div>
               <a
                 href="https://listenbrainz.org/settings/"
                 target="_blank"
@@ -276,49 +232,80 @@ function ScrobblingSection() {
               >
                 Find your token in ListenBrainz settings <ExternalLink size={11} />
               </a>
-            )}
-            {lbErr && <div className="mt-2 text-sm text-red-400">{lbErr}</div>}
-          </div>
-
-          {/* Last.fm (only when the server has API keys) */}
-          {status.lastfm.available && (
-            <div className="pt-4">
-              <div className="mb-2 flex items-center justify-between">
-                <div className="text-sm font-medium">Last.fm</div>
-                {status.lastfm.connected && (
-                  <span className="text-xs text-emerald-400">
-                    Connected{status.lastfm.username ? ` as ${status.lastfm.username}` : ""}
-                  </span>
-                )}
-              </div>
-              {status.lastfm.connected ? (
-                <button onClick={disconnectLf} disabled={lfBusy} className={secondary}>
-                  Disconnect
-                </button>
-              ) : lfToken ? (
-                <div>
-                  <p className="mb-2 text-xs text-[var(--muted)]">
-                    Approve Relay in the Last.fm tab that just opened, then come back here.
-                  </p>
-                  <div className="flex gap-2">
-                    <button onClick={completeLf} disabled={lfBusy} className={primary}>
-                      {lfBusy ? "Checking…" : "I've approved it"}
-                    </button>
-                    <button onClick={() => setLfToken(null)} disabled={lfBusy} className={secondary}>
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <button onClick={startLf} disabled={lfBusy} className={primary}>
-                  {lfBusy ? "Opening…" : "Connect Last.fm"}
-                </button>
+              <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-[var(--muted)]">
+                <input
+                  type="checkbox"
+                  checked={custom}
+                  onChange={(e) => setCustom(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                Use my own ListenBrainz-compatible server (Koito, Maloja and similar)
+              </label>
+              {custom && (
+                <input
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="https://your-server.example/apis/listenbrainz"
+                  aria-label="ListenBrainz-compatible server address"
+                  spellCheck={false}
+                  autoComplete="off"
+                  inputMode="url"
+                  className={`${field} mt-2 w-full`}
+                />
               )}
-              {lfErr && <div className="mt-2 text-sm text-red-400">{lfErr}</div>}
-            </div>
+            </form>
           )}
-        </>
+          {err && <div className="mt-2 text-sm text-red-400">{err}</div>}
+        </div>
       )}
+    </section>
+  );
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+// ------------------------------------------------------------ help + about ----
+
+const REPO = "https://github.com/AGNIV03/Relay";
+
+function AboutSection() {
+  const link = "flex items-center justify-between gap-3 py-2.5 text-sm hover:text-white";
+  const rows: [string, string, string][] = [
+    ["Set up or fix a server", "Install guide and troubleshooting", `${REPO}#readme`],
+    ["Report a problem", "Tell us what went wrong or suggest a feature", `${REPO}/issues`],
+    ["Security", "How to report a vulnerability privately", `${REPO}/blob/main/SECURITY.md`],
+    ["Open-source licenses", "Software Relay is built with", `${REPO}/blob/main/THIRD_PARTY_NOTICES.md`],
+    ["Source code", "Relay is free software (AGPL-3.0)", REPO],
+  ];
+  return (
+    <section className="mb-6 rounded-xl border border-[var(--border)] bg-[var(--panel)] p-5">
+      <h2 className="mb-1 flex items-center gap-2 font-semibold">
+        <LifeBuoy size={18} /> Help and about
+      </h2>
+      <p className="mb-3 text-xs text-[var(--muted)]">
+        Relay plays music from a server you or someone you know runs. Your library, playlists and
+        listening history stay on that server. Relay has no ads, no analytics and no tracking. The
+        server only contacts outside services to look up lyrics and, if you turn them on, for
+        scrobbling and playlist import.
+      </p>
+      <div className="divide-y divide-[var(--border)]/60">
+        {rows.map(([title, hint, href]) => (
+          <a key={title} href={href} target="_blank" rel="noopener noreferrer" className={link}>
+            <span>
+              <span className="block font-medium">{title}</span>
+              <span className="block text-xs text-[var(--muted)]">{hint}</span>
+            </span>
+            <ExternalLink size={14} className="shrink-0 text-[var(--muted)]" />
+          </a>
+        ))}
+      </div>
+      <div className="mt-3 text-xs text-[var(--muted)]">Relay web {APP_VERSION}</div>
     </section>
   );
 }

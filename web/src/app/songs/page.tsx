@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { Search, Upload, RefreshCw, Play, Music, X, Shuffle, TriangleAlert } from "lucide-react";
-import { api, coverUrl, uploadManyFiles, type RejectedUpload, type UploadTotals } from "@/lib/api";
+import { Search, Upload, RefreshCw, Play, Music, X, Shuffle } from "lucide-react";
+import { api, coverUrl } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { usePlayer } from "@/context/PlayerContext";
 import { useLiked } from "@/context/LikedContext";
@@ -11,6 +11,7 @@ import type { Track } from "@/lib/types";
 import { AddToPlaylist } from "@/components/AddToPlaylist";
 import { LikeButton } from "@/components/LikeButton";
 import { BulkBar } from "@/components/BulkBar";
+import { UploadDialog } from "@/components/UploadDialog";
 import { SortMenu } from "@/components/SortMenu";
 import { pickSort, seededShuffle, type SortState } from "@/lib/trackSort";
 
@@ -33,16 +34,19 @@ export default function SongsPage() {
   // re-renders/reloads; picking "Shuffle" in the sort menu reshuffles.
   const [sort, setSort] = useState<SortState<SongOrder>>({ order: "random", asc: true });
   const [seed, setSeed] = useState(() => Math.floor(Math.random() * 2 ** 32));
-  const [rejected, setRejected] = useState<RejectedUpload[]>([]);
   const [total, setTotal] = useState(0);
   const [q, setQ] = useState("");
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
-  const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  // The upload box: null = closed, otherwise the files dropped on the page.
+  const [uploadFiles, setUploadFiles] = useState<File[] | null>(null);
+  const [pageDrag, setPageDrag] = useState(false);
+  const dragDepth = useRef(0);
+  const loadSeq = useRef(0);
   const [toast, setToast] = useState<string | null>(null);
   const [imgErr, setImgErr] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const fileInput = useRef<HTMLInputElement>(null);
 
   // The displayed (and played) order.
   const tracks = useMemo(() => {
@@ -98,23 +102,36 @@ export default function SongsPage() {
   }, [tracks]);
 
   const load = useCallback(async (query: string) => {
+    // Only the newest request may update the list: a slow answer for an older
+    // search must not replace the results of what is typed now.
+    const seq = ++loadSeq.current;
     const params = new URLSearchParams({ limit: "500" });
     if (query.trim()) params.set("q", query.trim());
-    const res = await api.get<{ tracks: Track[]; total: number }>(
-      `/api/library/tracks?${params.toString()}`,
-    );
-    setLoaded(res.tracks);
-    setTotal(res.total);
-    setLoading(false);
+    try {
+      const res = await api.get<{ tracks: Track[]; total: number }>(
+        `/api/library/tracks?${params.toString()}`,
+      );
+      if (seq !== loadSeq.current) return;
+      setLoaded(res.tracks);
+      setTotal(res.total);
+      setLoadError(false);
+    } catch {
+      if (seq !== loadSeq.current) return;
+      setLoadError(true);
+    } finally {
+      if (seq === loadSeq.current) setLoading(false);
+    }
   }, []);
 
+  // Initial load, then a debounced reload as the search text changes.
+  const firstLoad = useRef(true);
   useEffect(() => {
-    load("");
-  }, [load]);
-
-  // Debounced search.
-  useEffect(() => {
-    const t = setTimeout(() => load(q), 250);
+    if (firstLoad.current) {
+      firstLoad.current = false;
+      void load(q);
+      return;
+    }
+    const t = setTimeout(() => void load(q), 250);
     return () => clearTimeout(t);
   }, [q, load]);
 
@@ -140,37 +157,41 @@ export default function SongsPage() {
     }
   }
 
-  async function onUpload(files: FileList | null) {
-    if (!files || files.length === 0) return;
-    setUploadPct(0);
-    setRejected([]);
-    try {
-      // Handles any count/size: small files batched under the CDN cap, large
-      // files chunked individually.
-      const picked = Array.from(files);
-      const totals = await uploadManyFiles(picked, setUploadPct);
-      const { added, duplicates, failed } = totals;
-      // List every file that wasn't added and why (below the search bar):
-      // refused audio, duplicates, and files lost to a failed request.
-      setRejected(notAddedFiles(picked, totals));
-      showToast(
-        `Uploaded ${added} song${added === 1 ? "" : "s"}` +
-          (duplicates ? `, ${duplicates} already in library` : "") +
-          (failed ? `, ${failed} rejected` : ""),
-      );
-      liked.refresh(); // uploads are auto-liked — refresh hearts
-      await load("");
-      setQ("");
-    } catch (e) {
-      showToast(e instanceof Error ? e.message : "Upload failed");
-    } finally {
-      setUploadPct(null);
-      if (fileInput.current) fileInput.current.value = "";
-    }
+  function onUploaded(added: number, anyLiked: boolean) {
+    if (added > 0) showToast(`Added ${added} song${added === 1 ? "" : "s"}`);
+    if (anyLiked) liked.refresh();
+    setQ("");
+    void load("");
   }
 
+  // Dropping audio files anywhere on the page opens the upload box with them.
+  const dragHasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
+
   return (
-    <div>
+    <div
+      className="relative"
+      onDragEnter={(e) => {
+        if (uploadFiles || !dragHasFiles(e)) return;
+        e.preventDefault();
+        dragDepth.current += 1;
+        setPageDrag(true);
+      }}
+      onDragOver={(e) => {
+        if (!uploadFiles && dragHasFiles(e)) e.preventDefault();
+      }}
+      onDragLeave={(e) => {
+        if (uploadFiles || !dragHasFiles(e)) return;
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setPageDrag(false);
+      }}
+      onDrop={(e) => {
+        if (uploadFiles || !dragHasFiles(e)) return;
+        e.preventDefault();
+        dragDepth.current = 0;
+        setPageDrag(false);
+        setUploadFiles(Array.from(e.dataTransfer.files));
+      }}
+    >
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Songs</h1>
@@ -196,13 +217,12 @@ export default function SongsPage() {
             </>
           )}
           <button
-            onClick={() => fileInput.current?.click()}
-            disabled={uploadPct !== null}
-            title="Upload music. Shared with everyone, auto-added to your Liked Songs"
-            className="flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--panel)] px-4 py-2 text-sm font-medium hover:bg-[var(--panel-2)] disabled:opacity-50"
+            onClick={() => setUploadFiles([])}
+            title="Upload music. Songs are shared with everyone on this server"
+            className="flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--panel)] px-4 py-2 text-sm font-medium hover:bg-[var(--panel-2)]"
           >
             <Upload size={16} />
-            {uploadPct !== null ? `Uploading ${uploadPct}%` : "Upload"}
+            Upload
           </button>
           <button
             onClick={refresh}
@@ -215,15 +235,6 @@ export default function SongsPage() {
           </button>
         </div>
       </div>
-
-      <input
-        ref={fileInput}
-        type="file"
-        accept=".mp3,.flac,.m4a,.aac,.ogg,.opus,.wav,audio/*"
-        multiple
-        className="hidden"
-        onChange={(e) => onUpload(e.target.files)}
-      />
 
       {/* Search bar + sort */}
       <div className="mb-4 flex items-center gap-3">
@@ -254,39 +265,6 @@ export default function SongsPage() {
         />
       </div>
 
-      {rejected.length > 0 && (
-        <div className="mb-4 max-w-xl rounded-lg border border-red-400/40 bg-red-400/10 px-4 py-3 text-sm">
-          <div className="mb-1 flex items-center gap-2 font-medium text-red-300">
-            <TriangleAlert size={15} className="shrink-0" />
-            <span className="flex-1">
-              {rejected.length === 1
-                ? "1 file wasn't added"
-                : `${rejected.length} files weren't added`}
-            </span>
-            <button
-              onClick={() => setRejected([])}
-              className="text-[var(--muted)] hover:text-white"
-              title="Dismiss"
-            >
-              <X size={15} />
-            </button>
-          </div>
-          <ul className="space-y-0.5">
-            {rejected.map((r, i) => (
-              <li key={`${r.name}-${i}`} className="truncate text-[var(--muted)]">
-                <span className="text-[var(--text)]">{r.name}</span>: {r.reason}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {uploadPct !== null && (
-        <div className="mb-4 h-1 w-full overflow-hidden rounded bg-[var(--panel-2)]">
-          <div className="h-full bg-[var(--accent)] transition-all" style={{ width: `${uploadPct}%` }} />
-        </div>
-      )}
-
       {selected.size > 0 && (
         <BulkBar ids={[...selected]} onClear={clearSel} onChanged={() => load(q)} />
       )}
@@ -299,6 +277,13 @@ export default function SongsPage() {
 
       {loading ? (
         <div className="text-[var(--muted)]">Loading…</div>
+      ) : loadError && tracks.length === 0 ? (
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--panel)] p-8 text-center text-[var(--muted)]">
+          Couldn&apos;t load your songs.{" "}
+          <button onClick={() => void load(q)} className="text-[var(--accent)] hover:underline">
+            Try again
+          </button>
+        </div>
       ) : tracks.length === 0 ? (
         <div className="rounded-xl border border-[var(--border)] bg-[var(--panel)] p-8 text-center text-[var(--muted)]">
           {q ? `No songs matching “${q}”.` : "No songs yet. Use Upload to add music."}
@@ -418,6 +403,20 @@ export default function SongsPage() {
         </div>
       )}
 
+      {pageDrag && !uploadFiles && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center border-4 border-dashed border-[var(--accent)] bg-black/60 text-lg font-medium">
+          Drop to upload
+        </div>
+      )}
+
+      {uploadFiles && (
+        <UploadDialog
+          initialFiles={uploadFiles}
+          onClose={() => setUploadFiles(null)}
+          onAdded={onUploaded}
+        />
+      )}
+
       {toast && (
         <div className="fixed bottom-24 left-1/2 z-40 -translate-x-1/2 rounded-lg border border-[var(--border)] bg-[var(--panel-2)] px-4 py-2 text-sm shadow-xl">
           {toast}
@@ -425,35 +424,4 @@ export default function SongsPage() {
       )}
     </div>
   );
-}
-
-/** Per-file outcome for everything that wasn't added. The server names refused
- *  files (with a reason), failed ones, and (newer builds) duplicates; files from
- *  a request that failed outright appear in none of those lists. */
-function notAddedFiles(picked: File[], totals: UploadTotals): RejectedUpload[] {
-  const out: RejectedUpload[] = [...totals.rejected];
-  const seen = new Set(out.map((r) => r.name));
-  for (const name of totals.failedNames) {
-    if (!seen.has(name)) {
-      out.push({ name, reason: "Couldn't be processed" });
-      seen.add(name);
-    }
-  }
-  const dupNames = (totals as UploadTotals & { duplicateNames?: string[] }).duplicateNames;
-  for (const name of dupNames ?? []) {
-    if (!seen.has(name)) {
-      out.push({ name, reason: "Already in your library" });
-      seen.add(name);
-    }
-  }
-  const added = new Set(totals.addedNames);
-  const unaccounted = picked.map((f) => f.name).filter((n) => !added.has(n) && !seen.has(n));
-  // Without per-file duplicate names, an exact count match means they're the duplicates.
-  const reason = dupNames
-    ? "Upload failed"
-    : unaccounted.length === totals.duplicates
-      ? "Already in your library"
-      : "Already in your library, or the upload failed";
-  for (const name of unaccounted) out.push({ name, reason });
-  return out;
 }

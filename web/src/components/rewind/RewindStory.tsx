@@ -253,7 +253,13 @@ function useMainPlayerHandoff(enabled: boolean) {
     if (handoff.resumeTimer) {
       clearTimeout(handoff.resumeTimer);
       handoff.resumeTimer = null;
-    } else if (!handoff.pausedMain && latest.current.playing) {
+    } else if (
+      !handoff.pausedMain &&
+      latest.current.playing &&
+      // A Chorus member's toggle is a command to the host: it would pause the
+      // music for everyone. A member has no local audio to quiet anyway.
+      !latest.current.isChorusMember
+    ) {
       latest.current.toggle();
       handoff.pausedMain = true;
     }

@@ -73,6 +73,7 @@ class PlayerModel extends ChangeNotifier {
   String? listenHostId;
   String? listenHostName;
   bool _listenLooping = false;
+  int _listenGen = 0; // bumps per follow session, so a stale poll loop exits
   int _listenVersion = 0;
   List<Track> _savedQueue = [];
   int _savedIndex = 0;
@@ -85,6 +86,7 @@ class PlayerModel extends ChangeNotifier {
   // authoritative state; members enqueue commands the host applies + re-broadcasts.
   ChorusState? chorus;
   bool _chorusLooping = false; // long-poll loop running
+  int _chorusGen = 0; // bumps per loop, so a stale loop (leave + rejoin) exits
   int _chorusVersion = 0; // long-poll cursor
   bool _applyingChorus = false; // guard while the host applies remote commands
   bool _lastHostPlaying = false; // last broadcast play state (host)
@@ -175,6 +177,12 @@ class PlayerModel extends ChangeNotifier {
         if (!cast.playing) cast.play();
         return;
       }
+      // A chorus member is a silent remote: a headset / notification "play"
+      // must not start local audio next to the host's.
+      if (isChorusMember && st.playing) {
+        _player.pause();
+        return;
+      }
       _updateFadeTimer();
       // A restored session resumed on its last track: start fetching autoplay.
       if (st.playing) unawaited(_maybeAutoplay());
@@ -208,7 +216,8 @@ class PlayerModel extends ChangeNotifier {
     _player.playbackEventStream.listen(
       (_) {},
       onError: (Object e, StackTrace st) {
-        debugPrint('player playback error: $e');
+        // Not the raw error text: on desktop it can hold the stream URL (token).
+        debugPrint('player playback error: ${e.runtimeType}');
         _onPlaybackError(e);
       },
     );
@@ -234,9 +243,13 @@ class PlayerModel extends ChangeNotifier {
     // we're not legitimately buffering, the stream likely dropped — reload it.
     _watchdog = Timer.periodic(const Duration(seconds: 4), (_) => _checkStall());
     // Persist position periodically so "resume where you left off" is accurate.
-    _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) => _saveSession());
+    // Only while something plays: pausing already saves (player-state listener).
+    _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (_player.playing || (casting && cast.playing)) _saveSession();
+    });
     // Broadcast presence (for the friends panel) periodically.
     _heartbeat = Timer.periodic(const Duration(seconds: 12), (_) {
+      if (!api.isLoggedIn) return; // signed out: nothing to report or renew
       _postActivity();
       // Cheap no-op while the media token is fresh; renews it when < 1 day left.
       unawaited(api.ensureMediaToken());
@@ -376,15 +389,21 @@ class PlayerModel extends ChangeNotifier {
 
   // Insert/remove that keep _queue, _userQ and the audio source in lockstep.
   Future<void> _insertEntry(int at, Track t, bool userQueued) async {
+    // The queue can be cleared (track ended, sign-out) while a multi-step
+    // rebuild is still awaiting: then there is nothing left to edit.
+    final src = _source;
+    if (src == null || at < 0 || at > _queue.length) return;
     _queue.insert(at, t);
     _userQ.insert(at, userQueued);
-    await _source!.insert(at, _sourceFor(t));
+    await src.insert(at, _sourceFor(t));
   }
 
   Future<void> _removeEntry(int at) async {
+    final src = _source;
+    if (src == null || at < 0 || at >= _queue.length) return;
     _queue.removeAt(at);
     _userQ.removeAt(at);
-    await _source!.removeAt(at);
+    await src.removeAt(at);
   }
 
   /// First index after the current track that belongs to the CONTEXT — i.e. just
@@ -422,6 +441,7 @@ class PlayerModel extends ChangeNotifier {
     // Manually choosing music exits any listen-along session.
     if (listenHostId != null) {
       _listenLooping = false;
+      _listenGen++;
       listenHostId = null;
       listenHostName = null;
     }
@@ -618,8 +638,13 @@ class PlayerModel extends ChangeNotifier {
     if (isChorusHost) await leaveChorusSession();
     // It plays on this device, in sync with the host: stop any cast session.
     if (casting) await stopCasting(resume: false);
-    _savedQueue = List.of(_queue);
-    _savedIndex = _index;
+    // Already following someone (or a double tap): the queue playing now is the
+    // host's, so keep the one saved when the first session started.
+    if (listenHostId == null && !_restoreAfterCurrent) {
+      _savedQueue = List.of(_queue);
+      _savedIndex = _index;
+    }
+    final gen = ++_listenGen;
     listenHostId = hostId;
     listenHostName = hostName;
     _restoreAfterCurrent = false;
@@ -627,14 +652,15 @@ class PlayerModel extends ChangeNotifier {
     await _player.setLoopMode(LoopMode.off);
     notifyListeners();
     await api.syncClock(force: true); // measure clock offset before the first apply
+    if (gen != _listenGen || listenHostId != hostId) return; // stopped / restarted meanwhile
     _listenLooping = true;
-    _listenLoop();
+    _listenLoop(gen);
   }
 
   /// Long-poll the host's activity and keep our playback in lock-step.
-  Future<void> _listenLoop() async {
+  Future<void> _listenLoop(int gen) async {
     var backoffMs = 1000;
-    while (_listenLooping && listenHostId != null) {
+    while (_listenLooping && gen == _listenGen && listenHostId != null) {
       final hostId = listenHostId!;
       unawaited(api.syncClock()); // cached; re-measures every few minutes
       HostActivity a;
@@ -644,7 +670,7 @@ class PlayerModel extends ChangeNotifier {
         if (e.status == 403) {
           // They turned off sharing / listen-along: stop following instead of
           // retrying forever.
-          if (listenHostId == hostId) stopListenAlong();
+          if (gen == _listenGen && listenHostId == hostId) stopListenAlong();
           break;
         }
         await Future.delayed(Duration(milliseconds: backoffMs));
@@ -656,7 +682,7 @@ class PlayerModel extends ChangeNotifier {
         continue;
       }
       backoffMs = 1000;
-      if (!_listenLooping || listenHostId != hostId) break;
+      if (!_listenLooping || gen != _listenGen || listenHostId != hostId) break;
       _listenVersion = a.version;
       await _applyHostActivity(a);
     }
@@ -759,7 +785,9 @@ class PlayerModel extends ChangeNotifier {
   /// is logged out (and it won't resume on next launch).
   Future<void> signOutReset() async {
     _chorusLooping = false;
+    _chorusGen++;
     _listenLooping = false;
+    _listenGen++;
     _stopMemberTicker();
     chorus = null;
     listenHostId = null;
@@ -787,6 +815,7 @@ class PlayerModel extends ChangeNotifier {
 
   void stopListenAlong() {
     _listenLooping = false;
+    _listenGen++;
     listenHostId = null;
     listenHostName = null;
     // Finish the current song, then return to the user's own queue.
@@ -799,18 +828,19 @@ class PlayerModel extends ChangeNotifier {
     unawaited(api.syncClock(force: true)); // host stamps + member extrapolation
     if (_chorusLooping) return;
     _chorusLooping = true;
-    _chorusLoop();
+    _chorusLoop(++_chorusGen);
   }
 
   void _stopChorusLoop() {
     _chorusLooping = false;
+    _chorusGen++;
   }
 
   /// Long-poll the shared chorus; reconcile as host (apply commands + broadcast)
   /// or as a silent member (mirror the state).
-  Future<void> _chorusLoop() async {
+  Future<void> _chorusLoop(int gen) async {
     var backoffMs = 1000;
-    while (_chorusLooping) {
+    while (_chorusLooping && gen == _chorusGen) {
       ChorusState? c;
       try {
         c = await api.chorusPoll(_chorusVersion);
@@ -820,7 +850,7 @@ class PlayerModel extends ChangeNotifier {
         continue;
       }
       backoffMs = 1000; // reset after a successful poll
-      if (!_chorusLooping) break;
+      if (!_chorusLooping || gen != _chorusGen) break;
       if (c == null) {
         _onChorusEnded();
         break;
@@ -834,6 +864,7 @@ class PlayerModel extends ChangeNotifier {
     final wasMember = isChorusMember;
     chorus = null;
     _chorusLooping = false;
+    _chorusGen++;
     _stopMemberTicker();
     if (wasMember) _player.pause();
     notifyListeners();
@@ -1270,7 +1301,7 @@ class PlayerModel extends ChangeNotifier {
     if (isChorusMember) {
       final q = chorus!.queue;
       final i = chorus!.index;
-      if (q.length <= 1) return;
+      if (q.length <= 1 || i < 0 || i >= q.length) return;
       final cur = q[i];
       final rest = [
         for (var k = 0; k < q.length; k++)
@@ -1522,7 +1553,9 @@ class PlayerModel extends ChangeNotifier {
     // Rewind previews never count as plays (they'd skew next year's stats).
     if (!_previewing) {
       final t = current;
-      if (!_scrobbled && pos.inSeconds >= 5 && t != null) {
+      // Only while actually playing: a session restored paused past 0:05 must
+      // not record a play on launch.
+      if (!_scrobbled && playing && pos.inSeconds >= 5 && t != null) {
         _scrobbled = true;
         api.scrobble(t.id, playlistId: _playlistContext).catchError((_) {});
       }
@@ -1707,7 +1740,8 @@ class PlayerModel extends ChangeNotifier {
       final remain = (dur - _player.position).inMilliseconds;
       if (remain < win) {
         final r = (remain / win).clamp(0.0, 1.0);
-        if (xf != null && next != null && _crossfadeAllowed) {
+        // next == _index: a one-track queue on repeat-all would fade over itself.
+        if (xf != null && next != null && next != _index && _crossfadeAllowed) {
           if (!xf.active && _xfadeFromIndex != _index && remain > 1500) _startCrossfade(next);
         }
         if (xf != null && xf.active) {
@@ -2268,7 +2302,9 @@ class PlayerModel extends ChangeNotifier {
     _chorusTick?.cancel();
     _memberTicker?.cancel();
     _listenLooping = false;
+    _listenGen++;
     _chorusLooping = false;
+    _chorusGen++;
     positionTick.dispose();
     _player.dispose();
     super.dispose();

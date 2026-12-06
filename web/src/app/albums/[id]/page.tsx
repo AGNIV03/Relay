@@ -7,6 +7,7 @@ import { Play, Disc3, Shuffle } from "lucide-react";
 import { api, albumCoverUrl } from "@/lib/api";
 import { usePlayer } from "@/context/PlayerContext";
 import { TrackList } from "@/components/TrackList";
+import { LoadError } from "@/components/LoadError";
 import { fmtDurationLong } from "@/lib/format";
 import type { Album } from "@/lib/types";
 
@@ -16,10 +17,22 @@ export default function AlbumPage() {
   const [err, setErr] = useState(false);
   const player = usePlayer();
 
-  useEffect(() => {
-    api.get<Album>(`/api/library/albums/${id}`).then(setAlbum).catch(() => {});
-  }, [id]);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
+  useEffect(() => {
+    let active = true;
+    setFailed(false);
+    api
+      .get<Album>(`/api/library/albums/${id}`)
+      .then((a) => active && setAlbum(a))
+      .catch(() => active && setFailed(true));
+    return () => {
+      active = false;
+    };
+  }, [id, attempt]);
+
+  if (!album && failed) return <LoadError what="this album" onRetry={() => setAttempt((n) => n + 1)} />;
   if (!album) return <div className="text-[var(--muted)]">Loading…</div>;
 
   const tracks = album.tracks ?? [];

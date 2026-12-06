@@ -175,7 +175,7 @@ class AutoBrowse {
 
   /// Children for a browse node.
   Future<List<MediaItem>> getChildren(String parentId) async {
-    debugPrint('[AA] getChildren("$parentId") base=${api.baseUrl} loggedIn=${api.isLoggedIn}');
+    debugPrint('[AA] getChildren("$parentId") loggedIn=${api.isLoggedIn}');
     // Android Auto's "resume"/recent shelf browses a separate root id ('recent').
     // It's queried at CONNECT time, so it must answer instantly and offline:
     // serve it from the locally persisted last session (documented UAMP pattern
@@ -312,6 +312,14 @@ class AutoBrowse {
   Future<({List<Track> tracks, int index})?> resolvePlay(String mediaId) async {
     final parsed = _parseTrackId(mediaId);
     if (parsed == null) return null;
+    // "Continue" / resume items come from the locally saved session, so play
+    // that queue (the server's recently-played list is a different list, in
+    // which the tapped song may be missing or elsewhere).
+    if (parsed.ctx == 'recent') {
+      final saved = await _savedSession();
+      final at = saved?.tracks.indexWhere((t) => t.id == parsed.trackId) ?? -1;
+      if (saved != null && at >= 0) return (tracks: saved.tracks, index: at);
+    }
     final res = await _load(parsed.ctx);
     var tracks = res.tracks;
     // Served offline, only downloaded tracks can actually play — queue just those
@@ -347,13 +355,14 @@ class AutoBrowse {
     }
     // Offline this searches downloads + the cached song list instead.
     final res = await _load('q:$q');
-    debugPrint('[AA] searchItems("$q") -> ${res.tracks.length} tracks '
+    debugPrint('[AA] searchItems -> ${res.tracks.length} tracks '
         '(live=${res.live} loggedIn=${api.isLoggedIn})');
     return res.tracks.map((t) => _trackItem(t, 'q:$q', local: !res.live)).toList();
   }
 
   ({String ctx, String trackId})? _parseTrackId(String mediaId) {
     // tk::<ctx>::<trackId>  (ctx may contain a single ':' for "pl:<id>")
+    if (!mediaId.startsWith('tk::')) return null;
     final body = mediaId.substring('tk::'.length);
     final sep = body.lastIndexOf('::');
     if (sep < 0) return null;

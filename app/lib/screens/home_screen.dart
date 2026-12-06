@@ -1,6 +1,6 @@
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../app_icons.dart';
 import 'package:provider/provider.dart';
 import '../api.dart';
@@ -27,6 +27,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Album> _added = [];
   List<PlaylistRef> _curated = [];
   bool _loading = true;
+  bool _addedFailed = false; // "Recently added" failed to load (not: empty library)
 
   @override
   void initState() {
@@ -46,7 +47,13 @@ class _HomeScreenState extends State<HomeScreen> {
           topTracks: [])),
       api.recentlyPlayedGrouped().catchError((_) => <RecentItem>[]),
       api.mostPlayed().catchError((_) => <Track>[]),
-      api.recentAlbums().catchError((_) => <Album>[]),
+      api.recentAlbums().then((v) {
+        _addedFailed = false;
+        return v;
+      }).catchError((_) {
+        _addedFailed = true;
+        return <Album>[];
+      }),
       api.curatedPlaylists().catchError((_) => <PlaylistRef>[]),
     ]);
     if (!mounted) return;
@@ -121,7 +128,8 @@ class _HomeScreenState extends State<HomeScreen> {
           if (_loading)
             const Padding(padding: EdgeInsets.all(20), child: Center(child: CircularProgressIndicator()))
           else if (_added.isEmpty)
-            const Text("Your library is empty.", style: TextStyle(color: kMuted))
+            Text(_addedFailed ? "Couldn't reach the server. Pull down to try again." : "Your library is empty.",
+                style: const TextStyle(color: kMuted))
           else
             _AlbumRow(albums: _added),
         ],

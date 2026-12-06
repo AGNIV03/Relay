@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { MoreHorizontal, Pencil, Users, Trash2, LogOut, X, Check, Plus, Globe, Lock } from "lucide-react";
 import { api } from "@/lib/api";
+import { DialogShell } from "./DialogShell";
 import { useAuth } from "@/context/AuthContext";
 import type { Friend, UserRef } from "@/lib/types";
 
@@ -29,6 +30,9 @@ export function PlaylistMenu({
   const [newName, setNewName] = useState(name);
   const [collabOpen, setCollabOpen] = useState(false);
   const [pub, setPub] = useState(!!isPublic);
+  const [busy, setBusy] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const why = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
   const ref = useRef<HTMLDivElement>(null);
 
   async function togglePublic() {
@@ -50,23 +54,41 @@ export function PlaylistMenu({
 
   async function rename() {
     const n = newName.trim();
-    if (!n) return;
-    await api.patch(`/api/playlists/${playlistId}`, { name: n }).catch(() => {});
-    setRenaming(false);
-    onChanged();
+    if (!n || busy) return;
+    setBusy(true);
+    setRenameError(null);
+    try {
+      await api.patch(`/api/playlists/${playlistId}`, { name: n });
+      setRenaming(false);
+      onChanged();
+    } catch (e) {
+      setRenameError(why(e, "Couldn't rename the playlist"));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function del() {
     if (!confirm(`Delete the playlist "${name}"? This can't be undone.`)) return;
-    await api.del(`/api/playlists/${playlistId}`).catch(() => {});
     setOpen(false);
+    try {
+      await api.del(`/api/playlists/${playlistId}`);
+    } catch (e) {
+      alert(`Couldn't delete the playlist: ${why(e, "try again")}`);
+      return;
+    }
     onDeleted();
   }
 
   async function leave() {
     if (!user) return;
-    await api.del(`/api/playlists/${playlistId}/collaborators/${user.id}`).catch(() => {});
     setOpen(false);
+    try {
+      await api.del(`/api/playlists/${playlistId}/collaborators/${user.id}`);
+    } catch (e) {
+      alert(`Couldn't leave the playlist: ${why(e, "try again")}`);
+      return;
+    }
     onDeleted();
   }
 
@@ -86,6 +108,7 @@ export function PlaylistMenu({
               <button
                 onClick={() => {
                   setNewName(name);
+                  setRenameError(null);
                   setRenaming(true);
                   setOpen(false);
                 }}
@@ -136,6 +159,7 @@ export function PlaylistMenu({
             onKeyDown={(e) => e.key === "Enter" && rename()}
             className="w-full rounded-lg border border-[var(--border)] bg-[var(--panel)] px-3 py-2 outline-none focus:border-[var(--accent)]"
           />
+          {renameError && <div className="mt-2 text-sm text-red-400">{renameError}</div>}
           <div className="mt-4 flex justify-end gap-2">
             <button
               onClick={() => setRenaming(false)}
@@ -145,9 +169,10 @@ export function PlaylistMenu({
             </button>
             <button
               onClick={rename}
-              className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-sm font-medium text-[var(--accent-ink)]"
+              disabled={busy}
+              className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-sm font-medium text-[var(--accent-ink)] disabled:opacity-50"
             >
-              Save
+              {busy ? "Saving…" : "Save"}
             </button>
           </div>
         </Modal>
@@ -170,23 +195,19 @@ function Modal({
   onClose: () => void;
 }) {
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      onClick={onClose}
+    <DialogShell
+      onClose={onClose}
+      label={title}
+      className="w-full max-w-sm rounded-xl border border-[var(--border)] bg-[var(--panel)] p-5 shadow-2xl"
     >
-      <div
-        className="w-full max-w-sm rounded-xl border border-[var(--border)] bg-[var(--panel)] p-5 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-3 flex items-center justify-between">
-          <h3 className="text-base font-semibold">{title}</h3>
-          <button onClick={onClose} className="text-[var(--muted)] hover:text-white">
-            <X size={18} />
-          </button>
-        </div>
-        {children}
+      <div className="mb-3 flex items-center justify-between">
+        <h3 className="text-base font-semibold">{title}</h3>
+        <button onClick={onClose} className="text-[var(--muted)] hover:text-white" title="Close">
+          <X size={18} />
+        </button>
       </div>
-    </div>
+      {children}
+    </DialogShell>
   );
 }
 

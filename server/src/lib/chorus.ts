@@ -134,17 +134,29 @@ export function getChorusByHost(hostId: string): Chorus | undefined {
   return choruses.get(hostId);
 }
 
+/** Has the host polled recently? A chorus whose host went away is dead even if
+ *  nobody is left in it to notice (prune only runs when someone polls it). */
+function hostAlive(c: Chorus): boolean {
+  return Date.now() - (c.seen.get(c.hostId) ?? c.updatedAt) <= SEEN_WINDOW_MS;
+}
+
 /** A host's chorus mode for friend discovery, or null if they aren't hosting. */
 export function hostMode(hostId: string): ChorusMode | null {
   const c = choruses.get(hostId);
-  return c ? c.mode : null;
+  if (!c) return null;
+  if (!hostAlive(c)) {
+    endChorus(hostId); // abandoned (host app closed): stop advertising it
+    return null;
+  }
+  return c.mode;
 }
 
 /** The host id of the (live) chorus a user is an approved member of, else null.
  *  Read-only (no pruning) — used to tell if two users share a chorus. */
 export function chorusHostOf(userId: string): string | null {
   const h = memberOf.get(userId);
-  return h && choruses.has(h) ? h : null;
+  const c = h ? choruses.get(h) : undefined;
+  return h && c && hostAlive(c) ? h : null;
 }
 
 export function startChorus(
@@ -203,9 +215,9 @@ export function setMode(hostId: string, mode: ChorusMode): void {
 export function joinChorus(
   userId: string,
   hostId: string,
-): "joined" | "requested" | "notfound" | "full" {
+): "joined" | "requested" | "notfound" {
   const c = choruses.get(hostId);
-  if (!c) return "notfound";
+  if (!c || !prune(c)) return "notfound"; // gone, or its host went away
   if (c.members.has(userId)) return "joined";
   // Leave any other chorus, and withdraw a request to any other host, first.
   if (memberOf.has(userId) && memberOf.get(userId) !== hostId) leaveChorus(userId);

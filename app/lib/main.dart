@@ -1,12 +1,13 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:provider/provider.dart';
-import 'package:tray_manager/tray_manager.dart';
-import 'package:window_manager/window_manager.dart';
+import 'package:tray_manager/legacy.dart';
+import 'package:window_manager/legacy.dart';
 
 import 'api.dart';
 import 'app_state.dart';
@@ -16,7 +17,7 @@ import 'player.dart';
 import 'settings.dart';
 import 'smtc.dart';
 import 'theme.dart';
-import 'screens/login_screen.dart';
+import 'screens/intro_screen.dart';
 import 'screens/offline_screen.dart';
 import 'screens/root_screen.dart';
 
@@ -24,6 +25,9 @@ bool get _isDesktop => !kIsWeb && (Platform.isWindows || Platform.isLinux || Pla
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Release builds log nothing: messages can hold the server address, voice
+  // search text or stream URLs (which carry a media token).
+  if (kReleaseMode) debugPrint = (String? message, {int? wrapWidth}) {};
 
   // Android Auto: register the media-browser callbacks SYNCHRONOUSLY, before any
   // `await` below. A cold AA launch runs main() when it binds the media-browser
@@ -215,6 +219,19 @@ class StreamApp extends StatelessWidget {
         title: 'Relay',
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
+        // Edge-to-edge (Android): the app draws behind transparent system bars,
+        // and it is always dark, so both bars get light icons on every screen.
+        builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+          value: const SystemUiOverlayStyle(
+            statusBarColor: Colors.transparent,
+            statusBarIconBrightness: Brightness.light,
+            statusBarBrightness: Brightness.dark,
+            systemNavigationBarColor: Colors.transparent,
+            systemNavigationBarIconBrightness: Brightness.light,
+            systemNavigationBarContrastEnforced: false,
+          ),
+          child: child ?? const SizedBox.shrink(),
+        ),
         home: const _Gate(),
       ),
     );
@@ -235,6 +252,6 @@ class _Gate extends StatelessWidget {
       final downloads = context.watch<DownloadManager>();
       return downloads.hasDownloads ? const OfflineRoot() : const OfflineEmptyScreen();
     }
-    return state.isLoggedIn ? const RootScreen() : const LoginScreen();
+    return state.isLoggedIn ? const RootScreen() : const FirstRunGate();
   }
 }

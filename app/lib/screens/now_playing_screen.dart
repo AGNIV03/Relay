@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:just_audio/just_audio.dart';
 import '../app_icons.dart';
 import 'package:provider/provider.dart';
@@ -71,19 +71,29 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                             }
                           },
                           child: Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(28),
-                              child: Cover(
-                                  url: api.trackCoverUrl(track.id),
-                                  trackId: track.id,
-                                  size: 300,
-                                  radius: 18),
+                            // Scales down when there isn't room (landscape).
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Padding(
+                                padding: const EdgeInsets.all(28),
+                                child: Cover(
+                                    url: api.trackCoverUrl(track.id),
+                                    trackId: track.id,
+                                    size: 300,
+                                    radius: 18),
+                              ),
                             ),
                           ),
                         ),
                 ),
                 Padding(
-                  padding: EdgeInsets.fromLTRB(24, 0, 24, 24 + MediaQuery.of(context).padding.bottom),
+                  // Edge-to-edge: keep clear of the navigation bar, and of the
+                  // cutout / side navigation bar in landscape.
+                  padding: EdgeInsets.fromLTRB(
+                      24 + MediaQuery.of(context).padding.left,
+                      0,
+                      24 + MediaQuery.of(context).padding.right,
+                      24 + MediaQuery.of(context).padding.bottom),
                   child: Column(children: [
                     Row(children: [
                       Expanded(

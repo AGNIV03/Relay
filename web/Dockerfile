@@ -11,6 +11,12 @@ RUN npm run build
 
 # ─── Runtime stage ───
 FROM node:26-alpine AS runtime
+# Pick up Alpine security fixes published since the base image was built, and
+# drop npm, npx, corepack and yarn: the standalone server never installs anything.
+RUN apk upgrade --no-cache && \
+    rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+      /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-* /root/.npm
 WORKDIR /app/web
 ENV NODE_ENV=production
 ENV PORT=3000

@@ -30,8 +30,10 @@ class BrowseCache {
   Future<Directory?> _directory() async {
     if (!supported) return null;
     if (_dir != null) return _dir;
-    final docs = await getApplicationDocumentsDirectory();
-    final d = Directory('${docs.path}/aa_browse_cache');
+    // App-support, not documents: on desktop "documents" is the user's own
+    // Documents folder.
+    final base = await getApplicationSupportDirectory();
+    final d = Directory('${base.path}/aa_browse_cache');
     if (!await d.exists()) await d.create(recursive: true);
     return _dir = d;
   }

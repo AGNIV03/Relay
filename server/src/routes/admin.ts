@@ -8,6 +8,9 @@ import { prisma } from "../lib/prisma.js";
 import { requireAuth, requireAdmin, invalidateAuthCache } from "../middleware/auth.js";
 import { runScan, getScanStatus, ingestFile, fetchAndStoreLyrics } from "../services/scanner.js";
 import { env } from "../lib/env.js";
+import { randomUUID } from "node:crypto";
+import { stagingDir, uniqueUploadPath } from "../lib/uploadPaths.js";
+import { USERNAME_RE } from "./auth.js";
 import { recordRejection } from "../services/ingestLog.js";
 import { queueLoudness } from "../services/loudness.js";
 import { getStorageStats } from "../services/storageStats.js";
@@ -22,25 +25,19 @@ const AUDIO_EXT = new Set([".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".w
 
 // Uploads are written verbatim to the music library — NO transcoding/compression,
 // so original quality (incl. lossless FLAC/ALAC/WAV) is preserved byte-for-byte.
+// The bytes land in the staging folder (which scans skip) and are moved into
+// uploads/ only once complete, so a scan can never ingest a half-written file.
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
-    const dir = path.join(env.musicPath, "uploads");
-    fs.mkdirSync(dir, { recursive: true });
-    cb(null, dir);
+    fs.mkdirSync(stagingDir(), { recursive: true });
+    cb(null, stagingDir());
   },
-  filename: (_req, file, cb) => {
-    const base = path.basename(file.originalname).replace(/[\\/:*?"<>|]/g, "_");
-    let name = base;
-    let i = 1;
-    while (fs.existsSync(path.join(env.musicPath, "uploads", name))) {
-      const ext = path.extname(base);
-      name = `${path.basename(base, ext)} (${i++})${ext}`;
-    }
-    cb(null, name);
-  },
+  filename: (_req, file, cb) =>
+    cb(null, `${randomUUID()}${path.extname(file.originalname).toLowerCase()}`),
 });
 const upload = multer({
   storage,
+  defParamCharset: "utf8", // file names arrive as UTF-8, not latin1
   limits: { fileSize: 2 * 1024 * 1024 * 1024 }, // 2 GB/file — lossless can be large
   fileFilter: (req, file, cb) => {
     const ok = AUDIO_EXT.has(path.extname(file.originalname).toLowerCase());
@@ -62,14 +59,24 @@ router.get("/users", async (_req, res) => {
 router.post("/users", async (req, res) => {
   const parsed = z
     .object({
-      username: z.string().min(2).max(40),
+      // Same rules as self-registration (routes/auth.ts).
+      username: z.string().trim().regex(USERNAME_RE),
       password: z.string().min(10).max(200),
       role: z.enum(["ADMIN", "USER"]).default("USER"),
     })
     .safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: "Invalid input" });
+  if (!parsed.success) {
+    return res.status(400).json({
+      error:
+        "Username must be 3-32 characters (letters, numbers, _ . -) and the password at least 10 characters",
+    });
+  }
 
-  const existing = await prisma.user.findUnique({ where: { username: parsed.data.username } });
+  // Case-insensitive so "Admin" can't sit next to "admin".
+  const existing = await prisma.user.findFirst({
+    where: { username: { equals: parsed.data.username, mode: "insensitive" } },
+    select: { id: true },
+  });
   if (existing) return res.status(409).json({ error: "Username already taken" });
 
   const user = await prisma.user.create({
@@ -120,6 +127,10 @@ router.post("/upload", upload.array("files", 50), async (req, res) => {
   const drop = (p: string) => fs.rmSync(p, { force: true });
   for (const f of files) {
     try {
+      // Complete: move it out of staging to its place in the library.
+      const dest = uniqueUploadPath(f.originalname);
+      fs.renameSync(f.path, dest);
+      f.path = dest;
       // Same magic-byte sniff as user uploads (a renamed executable isn't audio).
       if (!looksLikeAudio(f.path)) {
         drop(f.path);
@@ -137,7 +148,7 @@ router.post("/upload", upload.array("files", 50), async (req, res) => {
         duplicates.push(f.originalname);
       } else if (r.created) {
         added.push(f.originalname);
-        await fetchAndStoreLyrics(r.trackId).catch(() => {});
+        void fetchAndStoreLyrics(r.trackId).catch(() => {}); // background: slow lookups
         queueAutotag(r.trackId); // background; no-op unless enabled
         queueLoudness(r.trackId); // background
       } else {
@@ -171,8 +182,9 @@ router.delete("/users/:id", async (req, res) => {
   if (req.params.id === req.user!.id) {
     return res.status(400).json({ error: "You cannot delete your own account" });
   }
-  await prisma.user.delete({ where: { id: req.params.id } }).catch(() => {});
+  const gone = await prisma.user.deleteMany({ where: { id: req.params.id } });
   invalidateAuthCache(req.params.id); // their tokens stop working immediately
+  if (gone.count === 0) return res.status(404).json({ error: "Not found" });
   res.status(204).end();
 });
 

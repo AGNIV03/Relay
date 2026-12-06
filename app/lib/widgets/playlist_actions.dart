@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../app_icons.dart';
 import '../downloads.dart';
@@ -67,23 +67,38 @@ class ShuffleToggleButton extends StatelessWidget {
 /// Appends a whole playlist to the play queue (after anything already queued).
 /// Follows the playlist's Shuffle toggle: when [shuffle] is on the songs are
 /// queued in a random order.
-class AddToQueueButton extends StatelessWidget {
+class AddToQueueButton extends StatefulWidget {
   final List<Track> tracks;
   final bool shuffle;
   const AddToQueueButton({super.key, required this.tracks, this.shuffle = false});
 
   @override
-  Widget build(BuildContext context) => _roundButton(
+  State<AddToQueueButton> createState() => _AddToQueueButtonState();
+}
+
+class _AddToQueueButtonState extends State<AddToQueueButton> {
+  bool _busy = false; // adding a long list takes a moment: ignore a second tap
+
+  @override
+  Widget build(BuildContext context) {
+    final tracks = widget.tracks;
+    final shuffle = widget.shuffle;
+    return _roundButton(
         tooltip: 'Add to queue',
         outline: kBorder,
         icon: const Icon(LucideIcons.addToQueue, size: 22),
-        onPressed: tracks.isEmpty
+        onPressed: tracks.isEmpty || _busy
             ? null
             : () async {
                 final messenger = ScaffoldMessenger.of(context);
-                await context
-                    .read<PlayerModel>()
-                    .addAllToQueue(shuffle ? (List.of(tracks)..shuffle()) : tracks);
+                setState(() => _busy = true);
+                try {
+                  await context
+                      .read<PlayerModel>()
+                      .addAllToQueue(shuffle ? (List.of(tracks)..shuffle()) : tracks);
+                } finally {
+                  if (mounted) setState(() => _busy = false);
+                }
                 messenger.showSnackBar(SnackBar(
                   content: Text('Added ${tracks.length} ${tracks.length == 1 ? 'song' : 'songs'} '
                       'to the queue${shuffle && tracks.length > 1 ? ', shuffled' : ''}'),
@@ -91,6 +106,7 @@ class AddToQueueButton extends StatelessWidget {
                 ));
               },
       );
+  }
 }
 
 /// Download / remove the whole list. Inverted (solid cyan) once everything is
@@ -142,7 +158,24 @@ class DownloadToggleButton extends StatelessWidget {
           ? null
           : () async {
               if (allDown) {
-                await downloads.removeAll(tracks, source);
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    backgroundColor: kPanel,
+                    title: const Text('Remove downloads?'),
+                    content: Text('${tracks.length} ${tracks.length == 1 ? 'song' : 'songs'} '
+                        'in "$name" will be removed from this device.'),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: const Text('Cancel')),
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: const Text('Remove')),
+                    ],
+                  ),
+                );
+                if (ok == true) await downloads.removeAll(tracks, source);
               } else {
                 await downloads.downloadAll(tracks, source, name: name);
                 if (downloads.wifiBlocked && context.mounted) {

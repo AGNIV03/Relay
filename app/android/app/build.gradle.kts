@@ -18,7 +18,7 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "site.agniv.relay"
-    compileSdk = 36 // file_picker's flutter_plugin_android_lifecycle requires >= 36
+    compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -58,14 +58,14 @@ android {
             // R8 code shrinking + obfuscation ON (Play flags DEX optimization below
             // 25%). Keep rules for the media stack are in proguard-rules.pro.
             isMinifyEnabled = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-            )
-            // Resource shrinking stays OFF: it strips resources only referenced by
-            // name at runtime (audio_service's notification control drawables, via
-            // getIdentifier), which breaks the media-session / lock-screen controls.
-            isShrinkResources = false
+            // The Flutter Gradle plugin adds the default optimize rules, its own rules
+            // and proguard-rules.pro from this folder; listing them here again broke
+            // on AGP 9.3 (the default file is looked up before the build dir moves).
+            // Resource shrinking ON. Resources only referenced by name at runtime
+            // (audio_service's notification control drawables, via getIdentifier)
+            // are pinned in res/raw/keep.xml, or the media-session / lock-screen
+            // controls would lose their icons.
+            isShrinkResources = true
         }
     }
 }
@@ -85,4 +85,21 @@ dependencies {
     // so MainActivity can dispatch voice "play X" (MEDIA_PLAY_FROM_SEARCH) to the
     // audio_service media session. Same artifact the audio_service plugin uses.
     implementation("androidx.media:media:1.7.0")
+    // enableEdgeToEdge() (MainActivity).
+    implementation("androidx.activity:activity:1.9.3")
+}
+
+// AGP 9.3 extracts its default R8 rules into the (relocated) build directory but
+// still looks for them under android/app/build, so R8 fails with "Supplied
+// proguard configuration does not exist". Put a copy where it looks.
+tasks.matching { it.name.startsWith("minify") && it.name.endsWith("WithR8") }.configureEach {
+    val extracted = layout.buildDirectory.dir("intermediates/default_proguard_files/global")
+    val expected = layout.projectDirectory.dir("build/intermediates/default_proguard_files/global")
+    doFirst {
+        val from = extracted.get().asFile
+        val to = expected.asFile
+        if (from.exists() && from.canonicalPath != to.canonicalPath) {
+            from.copyRecursively(to, overwrite = true)
+        }
+    }
 }

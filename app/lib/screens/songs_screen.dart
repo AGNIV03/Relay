@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' show Random;
-import 'package:file_picker/file_picker.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../app_icons.dart';
 import 'package:provider/provider.dart';
 import '../api.dart';
@@ -13,12 +13,14 @@ import '../models.dart';
 import '../settings.dart';
 import '../theme.dart';
 import '../widgets/cover.dart';
+import '../widgets/load_failed.dart';
+import '../widgets/track_selection.dart' show pickPlaylist;
 import '../widgets/track_table.dart';
 import '../widgets/track_tile.dart';
-import '../widgets/upload_progress.dart';
 import 'album_detail_screen.dart';
 import 'artist_screen.dart';
 import 'playlist_detail_screen.dart';
+import 'upload_box.dart';
 
 bool get _isDesktop => !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
@@ -37,7 +39,9 @@ class _SongsScreenState extends State<SongsScreen> {
   List<Track> _tracks = []; // current display (filtered by the search server-side)
   List<Track> _allTracks = []; // full unfiltered library — the queue context for search results
   bool _loading = true;
-  bool _uploading = false;
+  bool _loadFailed = false; // the last load hit an error (not an empty library)
+  bool _uploadOpen = false; // the upload box is showing
+  bool _dropHover = false; // desktop: files are being dragged over the screen
   bool _refreshing = false;
   // Songs default to a random order. A fixed per-session seed keeps that order
   // stable across rebuilds; tapping "Shuffle" in the sort menu reshuffles it.
@@ -45,7 +49,6 @@ class _SongsScreenState extends State<SongsScreen> {
   bool _sortAsc = true;
   int _shuffleSeed = DateTime.now().millisecondsSinceEpoch;
   final Set<String> _selected = {}; // multi-select on the songs list
-  UploadJob? _uploadJob; // the running/last upload (its progress sheet can reopen)
   // Artists / albums / playlists matching the current search (grouped results).
   SearchResults _groups = SearchResults.empty;
   int _loadSeq = 0; // drops stale search responses
@@ -131,74 +134,22 @@ class _SongsScreenState extends State<SongsScreen> {
     final ids = _selected.toList();
     if (ids.isEmpty) return;
     final api = context.read<Api>();
-    final playlists = await api.playlists();
+    final target = await pickPlaylist(context,
+        title: 'Add ${ids.length} song${ids.length == 1 ? '' : 's'} to playlist');
+    if (target == null || !mounted) return;
+    String msg;
+    try {
+      final added = await api.addManyToPlaylist(target.id, ids);
+      final skipped = ids.length - added;
+      msg = 'Added $added to ${target.name}'
+          '${skipped > 0 ? ' ($skipped already there)' : ''}';
+    } catch (_) {
+      msg = "Couldn't add to playlist";
+    }
     if (!mounted) return;
-    await showModalBottomSheet(
-      context: context,
-      backgroundColor: kPanel,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text('Add ${ids.length} song${ids.length == 1 ? '' : 's'} to playlist',
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
-            ),
-            ListTile(
-              leading: const Icon(LucideIcons.plus, size: 18, color: kAccent),
-              title: const Text('New playlist…', style: TextStyle(color: kAccent)),
-              onTap: () async {
-                Navigator.pop(ctx);
-                final name = await promptPlaylistName(context);
-                if (name == null) return;
-                String msg;
-                try {
-                  final id = await api.createPlaylist(name);
-                  final added = await api.addManyToPlaylist(id, ids);
-                  msg = 'Created "$name" · added $added';
-                } catch (_) {
-                  msg = "Couldn't create playlist";
-                }
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
-                  );
-                  _clearSelection();
-                }
-              },
-            ),
-            if (playlists.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text('No other playlists yet', style: TextStyle(color: kMuted)),
-              ),
-            ...playlists.map((pl) => ListTile(
-                  leading: const Icon(LucideIcons.listMusic, size: 18),
-                  title: Text(pl.name),
-                  onTap: () async {
-                    String msg;
-                    try {
-                      final added = await api.addManyToPlaylist(pl.id, ids);
-                      final skipped = ids.length - added;
-                      msg = 'Added $added to ${pl.name}'
-                          '${skipped > 0 ? ' ($skipped already there)' : ''}';
-                    } catch (_) {
-                      msg = "Couldn't add to playlist";
-                    }
-                    if (ctx.mounted) Navigator.pop(ctx);
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
-                      );
-                      _clearSelection();
-                    }
-                  },
-                )),
-          ],
-        ),
-      ),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 2)));
+    _clearSelection();
   }
 
   Widget _selectionBar() {
@@ -298,10 +249,18 @@ class _SongsScreenState extends State<SongsScreen> {
     final groupsF = q.trim().isEmpty
         ? Future.value(SearchResults.empty)
         : api.search(q).catchError((_) => SearchResults.empty);
-    final tracks = await api.tracks(q: q).catchError((_) => <Track>[]);
+    List<Track> tracks;
+    var failed = false;
+    try {
+      tracks = await api.tracks(q: q);
+    } catch (_) {
+      tracks = <Track>[];
+      failed = true;
+    }
     final groups = await groupsF;
     if (!mounted || seq != _loadSeq) return;
     setState(() {
+      _loadFailed = failed;
       _tracks = tracks;
       _groups = groups;
       if (q.isEmpty) _allTracks = tracks; // keep the full library for the play context
@@ -450,56 +409,16 @@ class _SongsScreenState extends State<SongsScreen> {
     }
   }
 
-  Future<void> _upload() async {
-    final api = context.read<Api>();
-    final appState = context.read<AppState>();
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wav'],
-      allowMultiple: true,
-    );
-    final files = result?.files.where((f) => f.path != null).toList() ?? [];
-    if (files.isEmpty || !mounted) return;
-    final paths = files.map((f) => f.path!).toList();
-    final job = UploadJob(paths);
-    setState(() {
-      _uploading = true;
-      _uploadJob = job;
-    });
-    // Per-file progress; closing the sheet keeps the upload going (the upload
-    // button reopens it).
-    showUploadProgress(context, job);
+  /// Open the upload box (optionally with files dropped on this screen) and
+  /// reload the list when songs were added.
+  Future<void> _upload([List<String> paths = const []]) async {
+    if (_uploadOpen) return;
+    _uploadOpen = true;
     try {
-      // Handles any count/size: small files batched under the CDN cap, large
-      // files chunked individually.
-      final r = await job.run(api);
-      final added = r['added'] as int? ?? 0;
-      final failed = r['failed'] as int? ?? 0;
-      final dupes = r['duplicates'] as int? ?? 0;
-      final rejected = (r['rejected'] as List?)?.cast<({String name, String reason})>() ?? [];
-      if (!mounted) return;
-      // Broken files (no playable audio) are refused by the server: say which
-      // one and why, so the user knows to find a good copy.
-      final why = rejected.isEmpty
-          ? ''
-          : rejected.length == 1
-              ? '\n${rejected.first.name}: ${rejected.first.reason}'
-              : '\n${rejected.length} files had no playable audio (truncated or corrupt)';
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        duration: Duration(seconds: rejected.isEmpty ? 4 : 8),
-        content: Text('Uploaded $added song${added == 1 ? '' : 's'}'
-            '${dupes > 0 ? ', $dupes already in library' : ''}'
-            '${failed > 0 ? ', $failed rejected' : ''}$why'),
-      ));
-      appState.reloadLiked(); // uploads are auto-liked — refresh hearts
-      _load(_controller.text);
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Upload failed: $e')));
-      }
+      final added = await showUploadBox(context, initialPaths: paths);
+      if (added && mounted) _load(_controller.text);
     } finally {
-      if (mounted) setState(() => _uploading = false);
+      _uploadOpen = false;
     }
   }
 
@@ -549,8 +468,46 @@ class _SongsScreenState extends State<SongsScreen> {
     );
   }
 
+  // Desktop: dropping audio files anywhere on the Songs screen opens the upload
+  // box with them.
   @override
   Widget build(BuildContext context) {
+    final page = _buildPage(context);
+    if (!_isDesktop) return page;
+    return DropTarget(
+      enable: !_uploadOpen,
+      onDragEntered: (_) => setState(() => _dropHover = true),
+      onDragExited: (_) => setState(() => _dropHover = false),
+      onDragDone: (d) {
+        setState(() => _dropHover = false);
+        final paths = [for (final f in d.files) f.path];
+        if (paths.isNotEmpty) _upload(paths);
+      },
+      child: Stack(children: [
+        page,
+        if (_dropHover)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: kBg.withValues(alpha: 0.8),
+                  border: Border.all(color: kAccent, width: 2),
+                ),
+                alignment: Alignment.center,
+                child: const Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(LucideIcons.upload, size: 40, color: kAccent),
+                  SizedBox(height: 12),
+                  Text('Drop to upload',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                ]),
+              ),
+            ),
+          ),
+      ]),
+    );
+  }
+
+  Widget _buildPage(BuildContext context) {
     final display = _sorted(_tracks);
     final queueCtx = _sorted(_allTracks);
     final searching = _controller.text.trim().isNotEmpty;
@@ -563,14 +520,9 @@ class _SongsScreenState extends State<SongsScreen> {
         actions: [
           _sortButton(),
           IconButton(
-            tooltip: _uploading ? 'Upload progress' : 'Upload',
-            onPressed: _uploading
-                ? () => showUploadProgress(context, _uploadJob!)
-                : _upload,
-            icon: _uploading
-                ? const SizedBox(
-                    width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(LucideIcons.upload, size: 20),
+            tooltip: 'Upload songs',
+            onPressed: _upload,
+            icon: const Icon(LucideIcons.upload, size: 20),
           ),
           IconButton(
             tooltip: 'Refresh',
@@ -639,7 +591,13 @@ class _SongsScreenState extends State<SongsScreen> {
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : display.isEmpty
-                      ? const Center(child: Text("No songs", style: TextStyle(color: kMuted)))
+                      ? (_loadFailed
+                          ? LoadFailed(onRetry: () {
+                              setState(() => _loading = true);
+                              _load(_controller.text);
+                            })
+                          : const Center(
+                              child: Text("No songs", style: TextStyle(color: kMuted))))
                       : _isDesktop
                           // Desktop/web: columnar table (Album / Uploaded by / Added).
                           ? TrackTable(

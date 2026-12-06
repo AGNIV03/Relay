@@ -28,11 +28,13 @@ export const tokens = {
     return typeof window === "undefined" ? null : localStorage.getItem(REFRESH_KEY);
   },
   /** Store a fresh session (login / register / password change). A new session
-   *  gets its own media token, so the old one is dropped and a new one fetched. */
-  set(access: string, refresh?: string) {
+   *  gets its own media token, so the old one is dropped and a new one fetched.
+   *  Await this before showing covers or playing: until the media token is
+   *  stored, media URLs would have to carry the access token instead. */
+  async set(access: string, refresh?: string): Promise<void> {
     storePair(access, refresh);
     storeMedia(null);
-    setTimeout(() => void ensureMediaToken(true), 0);
+    await ensureMediaToken(true);
   },
   clear() {
     localStorage.removeItem(ACCESS_KEY);
@@ -212,193 +214,6 @@ export function syncClock(force = false): Promise<void> {
   return clockSyncing;
 }
 
-/** A file the server refused because it holds no playable audio. */
-export interface RejectedUpload {
-  name: string;
-  reason: string;
-}
-
-/** Upload audio files (multipart) with progress. Originals are preserved (no transcode). */
-export function uploadFiles(
-  files: File[],
-  onProgress?: (pct: number) => void,
-): Promise<UploadResult> {
-  return new Promise((resolve, reject) => {
-    const form = new FormData();
-    for (const f of files) form.append("files", f);
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", `${API_URL}/api/library/upload`);
-    const access = tokens.access;
-    if (access) xhr.setRequestHeader("Authorization", `Bearer ${access}`);
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100));
-    };
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          resolve(JSON.parse(xhr.responseText));
-        } catch {
-          reject(new Error("Bad response"));
-        }
-      } else {
-        let msg = `Upload failed (${xhr.status})`;
-        try {
-          msg = JSON.parse(xhr.responseText).error ?? msg;
-        } catch {
-          /* ignore */
-        }
-        reject(new Error(msg));
-      }
-    };
-    xhr.onerror = () => reject(new Error("Network error during upload"));
-    xhr.send(form);
-  });
-}
-
-/** Files at/above this size are uploaded in chunks (Cloudflare caps a single
- *  request body at ~100MB). */
-export const CHUNK_THRESHOLD = 90 * 1024 * 1024;
-const CHUNK_SIZE = 64 * 1024 * 1024;
-
-interface UploadResult {
-  added: number;
-  failed: number;
-  duplicates?: number;
-  duplicateNames?: string[];
-  addedNames: string[];
-  failedNames: string[];
-  rejected?: RejectedUpload[]; // subset of failed, with the reason (older servers omit it)
-}
-
-/** Upload one large file in chunks (each well under the CDN cap), then finalize. */
-export async function uploadFileChunked(
-  file: File,
-  onProgress?: (pct: number) => void,
-): Promise<UploadResult> {
-  const uploadId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  const total = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
-  const auth = (): HeadersInit => (tokens.access ? { Authorization: `Bearer ${tokens.access}` } : {});
-
-  for (let i = 0; i < total; i++) {
-    const start = i * CHUNK_SIZE;
-    const blob = file.slice(start, Math.min(start + CHUNK_SIZE, file.size));
-    const res = await fetch(
-      `${API_URL}/api/library/upload/chunk?uploadId=${uploadId}&index=${i}`,
-      { method: "POST", headers: auth(), body: blob },
-    );
-    if (!res.ok) throw new Error(`Upload failed (chunk ${i + 1}/${total})`);
-    onProgress?.(Math.round(((i + 1) / total) * 100));
-  }
-
-  const res = await fetch(`${API_URL}/api/library/upload/finalize`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...auth() },
-    body: JSON.stringify({ uploadId, filename: file.name }),
-  });
-  if (!res.ok) {
-    let msg = "Upload failed";
-    try {
-      msg = (await res.json()).error ?? msg;
-    } catch {
-      /* ignore */
-    }
-    throw new Error(msg);
-  }
-  return res.json();
-}
-
-/** Keep each batched multipart request comfortably under the CDN's ~100MB body
- *  cap, and cap the file count per request (server allows 50). */
-const BATCH_BYTES = 80 * 1024 * 1024;
-const BATCH_COUNT = 25;
-
-export interface UploadTotals {
-  added: number;
-  failed: number;
-  duplicates: number;
-  duplicateNames: string[];
-  addedNames: string[];
-  failedNames: string[];
-  rejected: RejectedUpload[];
-}
-
-/**
- * Upload any number of files reliably. Large files (≥ CHUNK_THRESHOLD) are sent
- * individually in chunks; small files are grouped into size-capped batches so a
- * single multipart request never exceeds the CDN body cap (the previous code put
- * *all* small files in one request, which 413'd as soon as a few lossless tracks
- * were selected). Progress is reported across the whole set by bytes.
- */
-export async function uploadManyFiles(
-  files: File[],
-  onProgress?: (pct: number) => void,
-): Promise<UploadTotals> {
-  const totals: UploadTotals = {
-    added: 0,
-    failed: 0,
-    duplicates: 0,
-    duplicateNames: [],
-    addedNames: [],
-    failedNames: [],
-    rejected: [],
-  };
-  if (!files.length) return totals;
-  const totalBytes = files.reduce((n, f) => n + f.size, 0) || 1;
-  let doneBytes = 0;
-  const report = (cur: number) =>
-    onProgress?.(Math.min(100, Math.round(((doneBytes + cur) / totalBytes) * 100)));
-
-  const small: File[] = [];
-  const large: File[] = [];
-  for (const f of files) (f.size >= CHUNK_THRESHOLD ? large : small).push(f);
-
-  // Greedy size-capped batches of small files.
-  const batches: File[][] = [];
-  let cur: File[] = [];
-  let curSize = 0;
-  for (const f of small) {
-    if (cur.length && (curSize + f.size > BATCH_BYTES || cur.length >= BATCH_COUNT)) {
-      batches.push(cur);
-      cur = [];
-      curSize = 0;
-    }
-    cur.push(f);
-    curSize += f.size;
-  }
-  if (cur.length) batches.push(cur);
-
-  const merge = (r: UploadResult) => {
-    totals.added += r.added;
-    totals.failed += r.failed;
-    totals.duplicates += r.duplicates ?? 0;
-    totals.duplicateNames.push(...(r.duplicateNames ?? []));
-    totals.addedNames.push(...r.addedNames);
-    totals.failedNames.push(...r.failedNames);
-    totals.rejected.push(...(r.rejected ?? []));
-  };
-
-  for (const batch of batches) {
-    const batchBytes = batch.reduce((n, f) => n + f.size, 0);
-    try {
-      merge(await uploadFiles(batch, (pct) => report((pct / 100) * batchBytes)));
-    } catch {
-      totals.failed += batch.length;
-    }
-    doneBytes += batchBytes;
-    report(0);
-  }
-  for (const f of large) {
-    try {
-      merge(await uploadFileChunked(f, (pct) => report((pct / 100) * f.size)));
-    } catch {
-      totals.failed += 1;
-    }
-    doneBytes += f.size;
-    report(0);
-  }
-  return totals;
-}
-
 // ---- Media tokens ----
 // A long-lived (7 day), media-only token for `?token=` on stream/cover URLs, so
 // the access token never sits in <audio>/<img> URLs (or the history/logs of
@@ -497,8 +312,33 @@ export function uploadPlaylistCover(id: string, file: File): Promise<void> {
   });
 }
 
+/** Preview cover of a song waiting in the upload box. `v` busts the cache. */
+export function stagedCoverUrl(id: string, v?: number | string) {
+  const ver = v != null ? `&v=${v}` : "";
+  return `${API_URL}/api/library/staged/${id}/cover?token=${encodeURIComponent(mediaQueryToken())}${ver}`;
+}
+
 export function albumCoverUrl(albumId: string) {
   return `${API_URL}/api/stream/album/${albumId}/cover?token=${encodeURIComponent(mediaQueryToken())}`;
+}
+
+/** "Sign out" on this device: ask the server to revoke this session, so a copy
+ *  of its refresh token is useless, then forget the tokens. Best-effort: signing
+ *  out locally must work even when the server can't be reached. */
+export async function signOut(): Promise<void> {
+  const refresh = tokens.refresh;
+  tokens.clear();
+  if (!refresh) return;
+  try {
+    await fetch(`${API_URL}/api/auth/logout`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: refresh }),
+      keepalive: true, // survives the navigation to /login
+    });
+  } catch {
+    /* offline: the tokens are gone from this browser either way */
+  }
 }
 
 export { ApiError };

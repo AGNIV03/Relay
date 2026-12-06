@@ -95,6 +95,8 @@ function decodeDuration(filePath: string): Promise<DecodeResult> {
   return new Promise((resolve) => {
     const args = [
       "-nostdin", "-hide_banner", "-v", "error",
+      // An uploaded container must not make ffmpeg open anything but this file.
+      "-protocol_whitelist", "file",
       "-i", filePath,
       "-map", "0:a:0",
       "-f", "null",

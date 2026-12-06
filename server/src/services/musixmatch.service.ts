@@ -83,8 +83,14 @@ function statusCode(json: unknown): number {
   return (json as any)?.message?.header?.status_code ?? 0;
 }
 
+// When Musixmatch keeps refusing a token (captcha wall, outage), don't make
+// every lyrics lookup pay the full retry loop again: skip it for a few minutes.
+const TOKEN_FAIL_BACKOFF_MS = 5 * 60 * 1000;
+let tokenFailedAt = 0;
+
 async function getToken(): Promise<string | null> {
   if (tokenCache && Date.now() - tokenCache.at < TOKEN_TTL_MS) return tokenCache.token;
+  if (Date.now() - tokenFailedAt < TOKEN_FAIL_BACKOFF_MS) return null;
   // Musixmatch gates this with a "captcha" 401 for the first few calls; the seeded
   // cookie clears it after several retries. Once obtained the token is cached ~10
   // min, so only the first lookup in a window pays this cost.
@@ -97,6 +103,7 @@ async function getToken(): Promise<string | null> {
     }
     await new Promise((r) => setTimeout(r, 800));
   }
+  tokenFailedAt = Date.now();
   return null;
 }
 

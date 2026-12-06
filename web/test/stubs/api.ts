@@ -7,3 +7,6 @@ export const api = {
   get: <T>(path: string): Promise<T> => offline(path),
   post: <T>(path: string): Promise<T> => offline(path),
 };
+
+export const API_URL = "";
+export const tokens = { access: null as string | null };

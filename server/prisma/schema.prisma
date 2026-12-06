@@ -34,10 +34,11 @@ model User {
   shareActivity    Boolean @default(true)
   allowListenAlong Boolean @default(true)
 
-  // Optional scrobble forwarding (server-side, so every client gets it).
+  // Optional scrobble forwarding to ListenBrainz (server-side, so every client
+  // gets it). listenBrainzUrl is the API base of a compatible server the user
+  // runs themselves (Koito, Maloja, ...); null = listenbrainz.org.
   listenBrainzToken String?
-  lastfmSessionKey  String?
-  lastfmUsername    String?
+  listenBrainzUrl   String?
 
   refreshTokens  RefreshToken[]
   invitesCreated InviteCode[]   @relation("InviteCreator")
@@ -46,6 +47,7 @@ model User {
   history   PlayHistory[]
   favorites Favorite[]
   uploads   Track[]       @relation("Uploads")
+  staged    StagedUpload[]
 
   playlistCollabs PlaylistCollaborator[]
 }
@@ -253,3 +255,45 @@ model IngestRejection {
   @@index([createdAt])
 }
 
+// Uploaded files waiting in the upload box: checked and parsed, but not part of
+// the library until their uploader presses Add. The file sits under
+// MUSIC_PATH/.staging (which scans skip). Rows untouched for 24 hours are swept.
+model StagedUpload {
+  id           String  @id @default(cuid())
+  userId       String
+  user         User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  path         String  @unique // absolute path of the staged file
+  originalName String
+  size         Int
+  contentHash  String
+  duration     Float
+  format       String?
+  bitrate      Int?
+  trackNo      Int?
+  discNo       Int?
+  genre        String?
+  year         Int?
+
+  // Editable in the upload box; start out as the file's own tags.
+  title  String
+  artist String
+  album  String
+  // DATA_PATH-relative preview cover: the embedded art, or an image the user
+  // picked (coverCustom = true).
+  coverPath   String?
+  coverCustom Boolean @default(false)
+  liked       Boolean @default(false)
+
+  // Lyrics preview, looked up on demand. lyricsFor is the artist + title
+  // they were found under, so an edit to either re-runs the lookup.
+  lyricsPlain   String?
+  lyricsSynced  String?
+  lyricsChecked Boolean @default(false)
+  lyricsFor     String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([createdAt])
+}

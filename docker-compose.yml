@@ -1,13 +1,18 @@
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+    # Postgres 18+ images keep the cluster in a per-version folder under
+    # /var/lib/postgresql, so the volume mounts there (not at .../data). The
+    # volume is named per major version: a new major starts on a fresh volume and
+    # the old one stays untouched until you remove it. A major upgrade needs a
+    # dump and restore, see "Upgrading" in the README.
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata19:/var/lib/postgresql
     # Loopback-only: the DB is reached by the `server` container over the internal
     # compose network. Never publish 5432 to 0.0.0.0.
     ports:
@@ -44,8 +49,6 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       # Optional integrations (empty = feature off). See .env.example.
       ACOUSTID_API_KEY: ${ACOUSTID_API_KEY:-}
-      LASTFM_API_KEY: ${LASTFM_API_KEY:-}
-      LASTFM_API_SECRET: ${LASTFM_API_SECRET:-}
       SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
       SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
     volumes:
@@ -100,5 +103,5 @@ services:
       options: { max-size: "10m", max-file: "3" }
 
 volumes:
-  pgdata:
+  pgdata19:
   appdata:

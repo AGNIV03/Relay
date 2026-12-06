@@ -22,38 +22,30 @@ import { queueLoudness } from "../services/loudness.js";
 import { recordRejection } from "../services/ingestLog.js";
 import { forwardNowPlaying, forwardScrobble } from "../services/scrobble.js";
 import { env } from "../lib/env.js";
+import { randomUUID } from "node:crypto";
+import { stagingDir, uniqueUploadPath, UPLOAD_EXT } from "../lib/uploadPaths.js";
 import { rankTracks } from "../lib/search.js";
 import { qnum, qstr } from "../lib/query.js";
 
 const router = Router();
 router.use(requireAuth);
 
-// Uploadable audio formats — all play natively on web, Android (ExoPlayer) and
-// desktop (media_kit). WMA/AIFF are deliberately excluded (poor web/Android support).
-const UPLOAD_EXT = new Set([".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav"]);
-
 // Uploads are written verbatim to the music library — NO transcoding, so original
 // quality (incl. lossless) is preserved byte-for-byte. Any signed-in user may
 // upload; the track becomes visible to everyone (this is a sharing app).
+// The bytes land in the staging folder (which scans skip) and are moved into
+// uploads/ only once complete, so a scan can never ingest a half-written file.
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
-    const dir = path.join(env.musicPath, "uploads");
-    fs.mkdirSync(dir, { recursive: true });
-    cb(null, dir);
+    fs.mkdirSync(stagingDir(), { recursive: true });
+    cb(null, stagingDir());
   },
-  filename: (_req, file, cb) => {
-    const base = path.basename(file.originalname).replace(/[\\/:*?"<>|]/g, "_");
-    let name = base;
-    let i = 1;
-    while (fs.existsSync(path.join(env.musicPath, "uploads", name))) {
-      const ext = path.extname(base);
-      name = `${path.basename(base, ext)} (${i++})${ext}`;
-    }
-    cb(null, name);
-  },
+  filename: (_req, file, cb) =>
+    cb(null, `${randomUUID()}${path.extname(file.originalname).toLowerCase()}`),
 });
 const upload = multer({
   storage,
+  defParamCharset: "utf8", // file names arrive as UTF-8, not latin1
   limits: { fileSize: 2 * 1024 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const ok = UPLOAD_EXT.has(path.extname(file.originalname).toLowerCase());
@@ -112,8 +104,8 @@ router.get("/albums/:id", async (req, res) => {
 
 /** GET /api/library/tracks?limit=&offset=&q= — flat list, optional search across title/artist/album */
 router.get("/tracks", async (req, res) => {
-  const limit = Math.min(Math.max(qnum(req.query.limit) || 100, 1), 1000);
-  const offset = Math.max(qnum(req.query.offset) || 0, 0);
+  const limit = Math.min(Math.max(Math.floor(qnum(req.query.limit)) || 100, 1), 1000);
+  const offset = Math.max(Math.floor(qnum(req.query.offset)) || 0, 0);
   const q = qstr(req.query.q)?.trim();
   const contains = q ? { contains: q, mode: "insensitive" as const } : undefined;
   const where = contains
@@ -197,16 +189,19 @@ router.post("/scrobble", async (req, res) => {
     });
     if (!visible) playlistId = null;
   }
+  // A queued track may have been deleted since the client loaded it.
+  const exists = await prisma.track.count({ where: { id: parsed.data.trackId } });
+  if (!exists) return res.status(404).json({ error: "Track not found" });
   await prisma.playHistory.create({
     data: { userId: req.user!.id, trackId: parsed.data.trackId, playlistId },
   });
   res.status(204).end();
-  forwardNowPlaying(me, parsed.data.trackId); // ListenBrainz / Last.fm, if connected
+  forwardNowPlaying(me, parsed.data.trackId); // ListenBrainz, if connected
 });
 
 /** POST /api/library/scrobble/complete { trackId, startedAt (ISO) } — a finished
  *  listen (played >= 50% or >= 4 min, client-side rule). Forwarded as a scrobble
- *  to the user's connected ListenBrainz / Last.fm accounts. The play itself was
+ *  to the user's connected ListenBrainz account. The play itself was
  *  already recorded by /scrobble. */
 router.post("/scrobble/complete", async (req, res) => {
   const parsed = z
@@ -317,7 +312,7 @@ function shuffle<T>(arr: T[]): T[] {
  *  (deduped) instead of showing the individual songs; standalone plays show the
  *  track. Items: {type:'track', track} | {type:'playlist', playlist}. */
 router.get("/recently-played", async (req, res) => {
-  const limit = Math.min(Math.max(qnum(req.query.limit) || 12, 1), 50);
+  const limit = Math.min(Math.max(Math.floor(qnum(req.query.limit)) || 12, 1), 50);
   // Legacy shape (Track[]) for older app builds that don't pass ?grouped=1.
   if (qstr(req.query.grouped) !== "1") {
     const groups = await prisma.playHistory.groupBy({
@@ -393,7 +388,7 @@ router.get("/recently-played", async (req, res) => {
 
 /** GET /api/library/most-played — top tracks by play count */
 router.get("/most-played", async (req, res) => {
-  const limit = Math.min(Math.max(qnum(req.query.limit) || 12, 1), 50);
+  const limit = Math.min(Math.max(Math.floor(qnum(req.query.limit)) || 12, 1), 50);
   const groups = await prisma.playHistory.groupBy({
     by: ["trackId"],
     where: { userId: req.user!.id },
@@ -859,7 +854,7 @@ async function processUploadedFile(
       return { status: "duplicate" };
     }
     if (r.created) {
-      await fetchAndStoreLyrics(r.trackId).catch(() => {});
+      void fetchAndStoreLyrics(r.trackId).catch(() => {}); // background: slow lookups
       queueAutotag(r.trackId); // background; no-op unless enabled
       queueLoudness(r.trackId); // background
       return { status: "added" };
@@ -896,30 +891,21 @@ function tally(statuses: ({ name: string } & UploadOutcome)[]) {
   };
 }
 
-/** A fresh, collision-free absolute path under the uploads directory. */
-function uniqueUploadPath(originalName: string): string {
-  const dir = path.join(env.musicPath, "uploads");
-  fs.mkdirSync(dir, { recursive: true });
-  const base = path.basename(originalName).replace(/[\\/:*?"<>|]/g, "_");
-  let name = base;
-  let i = 1;
-  while (fs.existsSync(path.join(dir, name))) {
-    const ext = path.extname(base);
-    name = `${path.basename(base, ext)} (${i++})${ext}`;
-  }
-  return path.join(dir, name);
-}
-
-/** POST /api/library/upload (multipart "files") — add audio; uploader auto-likes it */
+/** POST /api/library/upload (multipart "files") — add audio straight into the
+ *  library; the uploader auto-likes it. This is the pre-upload-box flow, kept so
+ *  older app builds keep working; current clients use /api/library/staged. */
 router.post("/upload", upload.array("files", 50), async (req, res) => {
   const files = (req.files as Express.Multer.File[]) ?? [];
   if (files.length === 0) return res.status(400).json({ error: "No audio files uploaded" });
   const uploaderId = req.user!.id;
   const results: ({ name: string } & UploadOutcome)[] = [];
   for (const f of files) {
+    // Complete: move it out of staging to its place in the library.
+    const dest = uniqueUploadPath(f.originalname);
+    fs.renameSync(f.path, dest);
     results.push({
       name: f.originalname,
-      ...(await processUploadedFile(f.path, uploaderId, f.originalname)),
+      ...(await processUploadedFile(dest, uploaderId, f.originalname)),
     });
   }
   res.status(201).json(tally(results));
@@ -1086,24 +1072,54 @@ router.post("/upload/chunk", async (req, res) => {
   }
 });
 
-/** POST /api/library/upload/finalize { uploadId, filename } — assemble + ingest. */
+/**
+ * Take ownership of a finished chunked upload: returns the assembled temp file
+ * (the caller must move or delete it) and forgets its state. Only ever resolves
+ * to the caller's own upload, since the temp name is derived from their user id.
+ */
+export function claimChunkedUpload(
+  userId: string,
+  uploadId: string,
+  expectedSize?: number,
+): { tmp: string } | { status: number; error: string } {
+  if (!CHUNK_ID.test(uploadId)) return { status: 400, error: "Invalid input" };
+  const tmp = chunkTmpPath(userId, uploadId);
+  if (chunkedUploads.get(tmp)?.busy) return { status: 409, error: "Chunk upload still in progress" };
+  let size: number;
+  try {
+    size = fs.statSync(tmp).size;
+  } catch {
+    return { status: 400, error: "No upload data" };
+  }
+  // A client that says how big the file is must have sent all of it: finishing
+  // early would otherwise add a cut-off song. (Left in place for a retry.)
+  if (expectedSize !== undefined && expectedSize !== size) {
+    return { status: 400, error: "The upload is incomplete. Please try again." };
+  }
+  chunkedUploads.delete(tmp);
+  return { tmp };
+}
+
+/** POST /api/library/upload/finalize { uploadId, filename } — assemble + ingest
+ *  straight into the library (the pre-upload-box flow, kept for older apps; the
+ *  current clients finish through POST /api/library/staged/finalize). */
 router.post("/upload/finalize", async (req, res) => {
   const parsed = z
-    .object({ uploadId: z.string(), filename: z.string().min(1) })
+    .object({
+      uploadId: z.string(),
+      filename: z.string().min(1).max(255),
+      size: z.number().int().nonnegative().optional(),
+    })
     .safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid input" });
   const { uploadId, filename } = parsed.data;
-  if (!CHUNK_ID.test(uploadId)) return res.status(400).json({ error: "Invalid input" });
-  const tmp = chunkTmpPath(req.user!.id, uploadId); // only ever the caller's own upload
-  if (chunkedUploads.get(tmp)?.busy) {
-    return res.status(409).json({ error: "Chunk upload still in progress" });
-  }
-  if (!fs.existsSync(tmp)) return res.status(400).json({ error: "No upload data" });
-  chunkedUploads.delete(tmp);
+  const claim = claimChunkedUpload(req.user!.id, uploadId, parsed.data.size);
+  if ("error" in claim) return res.status(claim.status).json({ error: claim.error });
+  const tmp = claim.tmp;
   if (!UPLOAD_EXT.has(path.extname(filename).toLowerCase())) {
     fs.rmSync(tmp, { force: true });
     recordRejection(path.basename(filename), "Unsupported file type", "upload", req.user!.id);
-    return res.status(400).json({ error: "Only MP3 and FLAC files are allowed" });
+    return res.status(400).json({ error: "That file type isn't supported" });
   }
   const dest = uniqueUploadPath(filename);
   fs.renameSync(tmp, dest);
