@@ -19,7 +19,11 @@ FROM node:26-alpine AS deps
 WORKDIR /app/server
 ENV NODE_ENV=production
 COPY server/package*.json ./
-RUN npm install --omit=dev && npm cache clean --force
+RUN npm install --omit=dev && npm cache clean --force \
+    # TypeScript 7 (a native Go binary) comes in as a peer of Prisma, but nothing
+    # uses it at runtime: `prisma migrate deploy` loads prisma.config.ts without
+    # it. Dropping it removes the Go standard library CVEs from the image.
+    && rm -rf node_modules/typescript node_modules/@typescript
 
 # ─── Runtime stage ───
 FROM node:26-alpine AS runtime
