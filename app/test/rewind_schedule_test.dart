@@ -5,15 +5,15 @@ void main() {
   // Same table as web/test/rewindSchedule.test.ts — the two must agree.
   final table = <(DateTime, int?, int?)>[
     // date                           homeYear profileYear
-    (DateTime(2025, 12, 19, 23, 59), null, 2024), // last moment before this year's Rewind
-    (DateTime(2025, 12, 20), 2025, null), //         Dec 20: this year's Rewind on Home
+    (DateTime(2025, 11, 30, 23, 59), null, 2024), // last moment before this year's Rewind
+    (DateTime(2025, 12, 1), 2025, null), //          Dec 1: this year's Rewind on Home
     (DateTime(2025, 12, 31, 23), 2025, null),
     (DateTime(2026, 1, 1), 2025, null), //           New Year: still last year's on Home
     (DateTime(2026, 1, 7, 23, 59), 2025, null), //   Jan 7: last day on Home
     (DateTime(2026, 1, 8), null, 2025), //           Jan 8: moves to Profile
     (DateTime(2026, 6, 15), null, 2025),
-    (DateTime(2026, 12, 19), null, 2025),
-    (DateTime(2026, 12, 20), 2026, null),
+    (DateTime(2026, 11, 30), null, 2025),
+    (DateTime(2026, 12, 1), 2026, null),
     (DateTime(2024, 2, 29), null, 2023), //          leap day
   ];
 

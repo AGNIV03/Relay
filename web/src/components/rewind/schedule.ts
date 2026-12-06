@@ -5,16 +5,16 @@ import type { RewindData, RewindStats } from "./types";
 
 /**
  * Where Rewind lives through the year (mirrors RewindSchedule in the Flutter app):
- *  - Dec 20 to Dec 31: this year's Rewind is featured on Home.
+ *  - Dec 1 to Dec 31: this year's Rewind is featured on Home.
  *  - Jan 1 to Jan 7: last year's Rewind is still on Home.
- *  - Jan 8 to Dec 19: last year's Rewind moves to Profile, where it stays
+ *  - Jan 8 to Nov 30: last year's Rewind moves to Profile, where it stays
  *    until the next one appears on Home.
  */
 export const RewindSchedule = {
   homeYear(now: Date = new Date()): number | null {
     const m = now.getMonth(); // 0-based
     const d = now.getDate();
-    if (m === 11 && d >= 20) return now.getFullYear();
+    if (m === 11) return now.getFullYear();
     if (m === 0 && d <= 7) return now.getFullYear() - 1;
     return null;
   },

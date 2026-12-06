@@ -26,14 +26,14 @@ import '../widgets/cover.dart';
 /// drifts, blurred, behind the card. Cards enter with varied transitions and each
 /// has its own set piece (vinyl, pulsing rings, bubbles, a month chart, confetti).
 /// Where Rewind lives through the year:
-///  - Dec 20 to Dec 31: this year's Rewind is featured on Home.
+///  - Dec 1 to Dec 31: this year's Rewind is featured on Home.
 ///  - Jan 1 to Jan 7: last year's Rewind is still on Home.
-///  - Jan 8 to Dec 19: last year's Rewind moves to Profile, where it stays
+///  - Jan 8 to Nov 30: last year's Rewind moves to Profile, where it stays
 ///    until the next one appears on Home.
 class RewindSchedule {
   static int? homeYear([DateTime? now]) {
     final n = now ?? DateTime.now();
-    if (n.month == 12 && n.day >= 20) return n.year;
+    if (n.month == 12) return n.year;
     if (n.month == 1 && n.day <= 7) return n.year - 1;
     return null;
   }

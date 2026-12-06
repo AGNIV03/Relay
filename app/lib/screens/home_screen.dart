@@ -71,7 +71,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final name = context.watch<AppState>().user?.username ?? "";
     final hasActivity = (_stats?.totalPlays ?? 0) > 0;
-    // Dec 20 to Jan 7 Rewind is featured here; the rest of the year it lives on
+    // Dec 1 to Jan 7 Rewind is featured here; the rest of the year it lives on
     // the Profile tab (see RewindSchedule).
     final rewindYear = RewindSchedule.homeYear();
     return RefreshIndicator(

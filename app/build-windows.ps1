@@ -1,7 +1,7 @@
 # Builds the native Windows desktop app.
 # REQUIRES: Visual Studio 2022 with the "Desktop development with C++" workload
 #           (free Community edition is fine) and Windows Developer Mode enabled.
-# Output: build\windows\x64\runner\Release\stream_app.exe (+ DLLs in that folder)
+# Output: build\windows\x64\runner\Release\Relay.exe (+ DLLs in that folder)
 $ErrorActionPreference = "Stop"
 $flutter = "A:\stream\tools\flutter\bin\flutter.bat"
 # Plugins with native Java bits (jni) need a JDK at configure time: use the portable one.
@@ -9,7 +9,7 @@ $env:JAVA_HOME = (Get-ChildItem "A:\stream\tools\jdk" -Directory | Where-Object 
 
 Write-Host "Building Windows release..."
 & $flutter build windows --release
-$exe = "A:\stream\app\build\windows\x64\runner\Release\stream_app.exe"
+$exe = "A:\stream\app\build\windows\x64\runner\Release\Relay.exe"
 if (Test-Path $exe) {
   Write-Host ""
   Write-Host "Built: $exe"

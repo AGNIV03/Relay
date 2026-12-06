@@ -10,15 +10,15 @@ const d = (y: number, m: number, day: number, h = 12) => new Date(y, m - 1, day,
 describe("RewindSchedule", () => {
   const table: Array<[Date, number | null, number | null]> = [
     // date              homeYear  profileYear
-    [d(2025, 12, 19, 23), null, 2024], // last moment before this year's Rewind
-    [d(2025, 12, 20, 0), 2025, null], //  Dec 20: this year's Rewind on Home
+    [d(2025, 11, 30, 23), null, 2024], // last moment before this year's Rewind
+    [d(2025, 12, 1, 0), 2025, null], //   Dec 1: this year's Rewind on Home
     [d(2025, 12, 31, 23), 2025, null],
     [d(2026, 1, 1, 0), 2025, null], //   New Year: still last year's on Home
     [d(2026, 1, 7, 23), 2025, null], //  Jan 7: last day on Home
     [d(2026, 1, 8, 0), null, 2025], //   Jan 8: moves to Profile
     [d(2026, 6, 15), null, 2025],
-    [d(2026, 12, 19), null, 2025],
-    [d(2026, 12, 20), 2026, null],
+    [d(2026, 11, 30), null, 2025],
+    [d(2026, 12, 1), 2026, null],
     [d(2024, 2, 29), null, 2023], //     leap day
   ];
 

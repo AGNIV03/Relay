@@ -41,7 +41,7 @@ export default function HomePage() {
         <p className="text-sm text-[var(--muted)]">Here&apos;s your music at a glance.</p>
       </div>
 
-      {/* Dec 20 to Jan 7 only; renders nothing otherwise (or without data). */}
+      {/* Dec 1 to Jan 7 only; renders nothing otherwise (or without data). */}
       <RewindHomeBanner />
 
       {/* Wrapped-style listening stats */}

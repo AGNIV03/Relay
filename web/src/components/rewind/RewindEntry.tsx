@@ -22,7 +22,7 @@ function useRewindEntry(year: number | null) {
 }
 
 /**
- * Home banner. Shown Dec 20 to Dec 31 (this year's Rewind) and Jan 1 to Jan 7
+ * Home banner. Shown Dec 1 to Dec 31 (this year's Rewind) and Jan 1 to Jan 7
  * (last year's), only when that year has data. `now` is for testing.
  */
 export function RewindHomeBanner({ className = "", now }: { className?: string; now?: Date }) {
@@ -52,7 +52,7 @@ export function RewindHomeBanner({ className = "", now }: { className?: string; 
 }
 
 /**
- * Profile entry. Shown Jan 8 to Dec 19 for last year's Rewind (after its Home
+ * Profile entry. Shown Jan 8 to Nov 30 for last year's Rewind (after its Home
  * run), only when that year has data. `now` is for testing.
  */
 export function RewindProfileEntry({ className = "", now }: { className?: string; now?: Date }) {

@@ -76,7 +76,7 @@ class ProfileScreen extends StatelessWidget {
             ),
           ]),
         ),
-        // Relay Rewind: after its Home run (Dec 20 to Jan 7), last year's Rewind
+        // Relay Rewind: after its Home run (Dec 1 to Jan 7), last year's Rewind
         // lives here until the next one appears on Home.
         if (RewindSchedule.profileYear() case final year?)
           RewindGate(
